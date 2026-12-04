@@ -1175,12 +1175,74 @@ test('Scheda shows the four workouts and derives set counts from their rows', ()
   const html = elements.skSedute.innerHTML;
   assert.deepEqual([...html.matchAll(/<strong>([^<]+)<\/strong><span>(\d+) serie/g)].map(m => [m[1], +m[2]]),
     [['Anteriore A', 16], ['Posteriore A', 16], ['Anteriore B', 16], ['Posteriore B', 16]]);
-  assert.match(html, /64 serie in otto giorni/);
+  assert.match(html, /64 serie di base per giro/);
+  assert.deepEqual([...html.matchAll(/<summary class="sk-head">.*?· (Resiliente 🟡\/🟢|Pesante 🟢)<\/span>/g)].map(m => m[1]),
+    ['Resiliente 🟡/🟢', 'Pesante 🟢', 'Pesante 🟢', 'Resiliente 🟡/🟢']);
+  assert.match(html, /17 serie totali con questa variante/);
   assert.match(html, /<b class="sk-s">CRZ<\/b>/);
   assert.doesNotMatch(html, /<b class="sk-s">CR<\/b>/, 'il crunch con peso non va registrato come CR (inv)');
   assert.match(html, /Leg curl prono/);
   assert.match(html, /Panca inclinata con manubri/);
   assert.doesNotMatch(html, /Fase [1-4]/);
+});
+
+test('Gemini counts workouts independently of weigh-ins and includes only a distinct open draft', () => {
+  const ctx = loadApp();
+  const source = [
+    '### BP = petto',
+    '# 2026-03-31\nBW 85',
+    '# 2026-03-30\nBW 70',
+    ...['29', '28', '27', '26', '24', '23', '01'].map(day => '# 2026-03-' + day + '\nBP 3x10@60!!'),
+    '# 2026-02-28\nBP 3x10@60!!',
+  ].join('\n\n');
+  ctx.data = ctx.txtToSessions(source);
+  vm.runInContext(`
+    todayStr = () => '2026-03-30';
+    replaceSessionsInMemory(data.sessions);
+    State.muscleGroups = data.muscleGroups;
+    _activeDate = '2026-03-29';
+    State.pendingDrafts = { [_activeDate]: 'BP 3x10@60!!', '2026-03-28': 'SQ 3x' };
+  `, ctx);
+  const brief = ctx.buildGeminiBrief();
+  assert.deepEqual([...brief.matchAll(/^# (\S+)$/gm)].map(m => m[1]),
+    ['2026-03-29', '2026-03-28', '2026-03-27', '2026-03-26', '2026-03-24']);
+  assert.match(brief, /Ultimo BW: 70 kg \(2026-03-30\)/);
+  assert.match(brief, /SFA 7g: 5 sed\. · Petto 15,0/);
+  assert.match(brief, /SFA 30g\/sett: 7 sed\. · Petto 4,9/);
+  assert.doesNotMatch(brief, /Bozza aperta|SQ 3x|85 kg/);
+  vm.runInContext("State.pendingDrafts[_activeDate] = 'BP 3x'", ctx);
+  assert.match(ctx.buildGeminiBrief(), /Bozza aperta \(2026-03-29\):\nBP 3x\n/);
+  vm.runInContext("replaceSessionsInMemory([]); State.pendingDrafts = {}", ctx);
+  const empty = ctx.buildGeminiBrief();
+  assert.match(empty, /Ultimo BW: non registrato/);
+  assert.match(empty, /SFA 7g: nessuna seduta/);
+});
+
+test('Gemini clipboard failures clean up the fallback field and report the actual outcome', async () => {
+  const messages = [];
+  let field = null;
+  const ctx = loadApp({
+    messages,
+    document: {
+      createElement: () => ({ style: {}, setAttribute() {}, select() {}, setSelectionRange() {},
+        remove() { field = null; } }),
+      body: { appendChild(node) { field = node; } },
+      execCommand() { throw new Error('clipboard denied'); },
+    },
+    navigator: { clipboard: { writeText: async () => { throw new Error('clipboard denied'); } } },
+  });
+  vm.runInContext("showToast = message => messages.push(message)", ctx);
+  await ctx.handleCopyGeminiContext();
+  assert.match(messages.pop(), /Attendi/);
+  vm.runInContext("_hydrationState = 'ready'", ctx);
+  await ctx.handleCopyGeminiContext();
+  assert.equal(field, null);
+  assert.equal(messages.pop(), 'Copia non riuscita');
+  let copied;
+  ctx.navigator.clipboard.writeText = async text => { copied = text; };
+  await ctx.handleCopyGeminiContext();
+  assert.equal(copied, ctx.buildGeminiBrief());
+  assert.match(messages.pop(), /Copiato/);
 });
 
 test('changing dates stores the outgoing text, restores drafts and rejects empty or future dates', async () => {
