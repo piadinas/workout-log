@@ -176,6 +176,7 @@ function readableIndexedDB() {
       const transaction = {
         objectStore() {
           return {
+            getAll() { return this.get(); },
             get() {
               const request = {};
               queueMicrotask(() => {
@@ -248,73 +249,41 @@ function controlledWritableIndexedDB() {
 }
 
 function transactionalIndexedDB(initialValues) {
-  const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const values = new Map(Object.entries(initialValues).map(([key, value]) => [key, clone(value)]));
-  const transactionQueue = [];
-  let activeTransaction = null;
-
-  const activateNextTransaction = () => {
-    if (activeTransaction || !transactionQueue.length) return;
-    const state = transactionQueue.shift();
-    activeTransaction = state;
-    state.started = true;
-    for (const read of state.reads) state.runRead(read);
+  const { sessions_v1 = [], ...metadata } = initialValues;
+  const stores = {
+    kv: new Map(Object.entries(metadata)),
+    sessions_by_date: new Map(sessions_v1.map(item => [item.date, structuredClone(item)])),
   };
-
+  const writes = [];
+  let queue = Promise.resolve();
   const db = {
-    close() {},
     transaction() {
-      const state = {
-        started: false,
-        reads: [],
-        pending: new Map(),
-        completionScheduled: false,
-      };
-      const transaction = {
-        error: null,
-        abort() {
-          if (state.aborted) return;
-          state.aborted = true;
-          transaction.error = new Error('transaction aborted');
-          queueMicrotask(() => {
-            transaction.onabort?.();
-            if (activeTransaction === state) activeTransaction = null;
-            activateNextTransaction();
-          });
+      const tasks = [];
+      const tx = {
+        abort() { tx.error = new Error('transaction aborted'); },
+        objectStore(name) {
+          const request = action => {
+            const req = {};
+            tasks.push(() => { req.result = action(); req.onsuccess?.(); });
+            return req;
+          };
+          return {
+            get: key => request(() => structuredClone(stores[name].get(key))),
+            getAll: () => request(() => structuredClone([...stores[name].values()])),
+            put: (value, key) => request(() => {
+              writes.push([name, key]);
+              stores[name].set(key, structuredClone(value));
+            }),
+            delete: key => request(() => { writes.push([name, key]); stores[name].delete(key); }),
+          };
         },
-        objectStore() { return store; },
       };
-      state.runRead = read => queueMicrotask(() => {
-        if (state.aborted) return;
-        read.request.result = clone(values.get(read.key));
-        read.request.onsuccess?.();
+      queue = queue.then(() => {
+        while (tasks.length && !tx.error) tasks.shift()();
+        if (tx.error) tx.onabort?.();
+        else tx.oncomplete?.();
       });
-      const store = {
-        get(key) {
-          const request = {};
-          const read = { key, request };
-          state.reads.push(read);
-          if (state.started) state.runRead(read);
-          return request;
-        },
-        put(value, key) {
-          state.pending.set(key, clone(value));
-          if (!state.completionScheduled) {
-            state.completionScheduled = true;
-            queueMicrotask(() => {
-              if (state.aborted) return;
-              for (const [pendingKey, pendingValue] of state.pending) values.set(pendingKey, pendingValue);
-              transaction.oncomplete?.();
-              if (activeTransaction === state) activeTransaction = null;
-              activateNextTransaction();
-            });
-          }
-          return {};
-        },
-      };
-      transactionQueue.push(state);
-      queueMicrotask(activateNextTransaction);
-      return transaction;
+      return tx;
     },
   };
   return {
@@ -325,7 +294,10 @@ function transactionalIndexedDB(initialValues) {
         return request;
       },
     },
-    get(key) { return clone(values.get(key)); },
+    writes,
+    get(key) {
+      return structuredClone(key === 'sessions_v1' ? [...stores.sessions_by_date.values()] : stores.kv.get(key));
+    },
   };
 }
 
@@ -371,7 +343,7 @@ test('protected workout mutation preserves a same-date session changed by anothe
     currentRaw: 'BP 3x10@60\nSQ 5x5@100',
     candidateRaw: 'BP 3x10@60\nDL 3x5@120',
   });
-  const mergedSession = combinable.result.sessions.find(session => session.date === combinable.date);
+  const mergedSession = combinable.result.session;
   assert.equal(combinable.result.merged, true);
   assert.equal(combinable.result.conflicted, false);
   assert.match(mergedSession.raw, /SQ 5x5@100/, 'the concurrent version must not be overwritten');
@@ -394,7 +366,7 @@ test('protected workout mutation preserves a same-date session changed by anothe
     currentRaw: 'BP 3x10@60\nSQ 5x5@100\nDL 3x5@120',
     candidateRaw: 'BP 3x10@60\nSQ 5x5@100\nOHP 3x8@40',
   });
-  const sharedSuffixSession = sharedSuffix.result.sessions.find(session => session.date === sharedSuffix.date);
+  const sharedSuffixSession = sharedSuffix.result.session;
   assert.equal(sharedSuffix.result.conflicted, false);
   assert.equal(
     sharedSuffixSession.raw.split('\n').filter(line => line.trim() === 'SQ 5x5@100').length,
@@ -415,7 +387,7 @@ test('protected workout mutation preserves a same-date session changed by anothe
     currentRaw: 'BP 3x10@65',
     candidateRaw: 'BP 5x5@70',
   });
-  const divergentSession = divergent.result.sessions.find(session => session.date === divergent.date);
+  const divergentSession = divergent.result.session;
   const divergentDraft = divergent.result.drafts[divergent.date];
   assert.equal(divergent.result.merged, true);
   assert.equal(divergent.result.conflicted, true);
@@ -430,7 +402,7 @@ test('protected workout mutation preserves a same-date session changed by anothe
     currentRaw: 'BW 79',
     candidateRaw: 'BW 81',
   });
-  const preservedSession = conflicting.result.sessions.find(session => session.date === conflicting.date);
+  const preservedSession = conflicting.result.session;
   const conflictDraft = conflicting.result.drafts[conflicting.date];
   assert.equal(conflicting.result.merged, true);
   assert.equal(conflicting.result.conflicted, true);
@@ -523,7 +495,7 @@ test('a known BW conflict draft can be resolved into the chosen session', async 
 
   context.__knownConflictDraft = conflictDraft;
   const resolved = plain(await vm.runInContext(`__saveProtectedBW('BW 81', __knownConflictDraft)`, context));
-  const resolvedSession = resolved.sessions.find(session => session.date === date);
+  const resolvedSession = resolved.session;
   assert.equal(resolved.conflicted, false);
   assert.equal(resolvedSession.raw, 'BW 81');
   assert.equal(resolvedSession.bodyWeight, 81);
@@ -573,7 +545,7 @@ test('sessionBaseRaw allows resolving a replacement draft that does not contain 
     })()
   `, context));
 
-  const resolvedSession = result.sessions.find(session => session.date === date);
+  const resolvedSession = result.session;
   assert.equal(result.merged, false);
   assert.equal(result.conflicted, false);
   assert.equal(resolvedSession.raw, candidateRaw);
@@ -587,7 +559,7 @@ test('IndexedDB writes resolve only when their transaction commits', async () =>
   const controlled = controlledWritableIndexedDB();
   const context = loadApp({ indexedDB: controlled.indexedDB });
   let outcome = 'pending';
-  const write = vm.runInContext(`DB.set('sessions_v1', [{ date: '2026-07-10' }])`, context);
+  const write = vm.runInContext(`DB.set('draft_v1', { '2026-07-10': 'BP 3x8@60' })`, context);
   write.then(() => { outcome = 'resolved'; }, () => { outcome = 'rejected'; });
 
   await flushTasks();
@@ -604,7 +576,7 @@ test('IndexedDB writes resolve only when their transaction commits', async () =>
 test('IndexedDB writes reject if the transaction aborts after put succeeds', async () => {
   const controlled = controlledWritableIndexedDB();
   const context = loadApp({ indexedDB: controlled.indexedDB });
-  const write = vm.runInContext(`DB.set('sessions_v1', [{ date: '2026-07-10' }])`, context);
+  const write = vm.runInContext(`DB.set('draft_v1', { '2026-07-10': 'BP 3x8@60' })`, context);
 
   await flushTasks();
   controlled.putRequest.onsuccess?.();
@@ -1278,4 +1250,203 @@ test('the 30-day SFA average includes an initial break if the diary already cove
   ctx.renderSFA();
   assert.match(els.muscleVolumeSection.innerHTML, /media su 4,3 sett/);
   assert.match(els.muscleVolumeSection.innerHTML, /class="sfa-num">0,7</);
+});
+
+function diaryFixture(overrides = {}) {
+  const elements = new Map();
+  function field(id) {
+    if (!elements.has(id)) elements.set(id, {
+      value: '', style: {}, dataset: {}, focus() {}, setAttribute() {},
+      classList: { add() {}, remove() {}, toggle() {} },
+    });
+    return elements.get(id);
+  }
+  const ctx = loadApp({
+    document: { getElementById: field, querySelectorAll: () => [] },
+    localStorage: memoryLocalStorage(), setTimeout: () => 1, clearTimeout() {},
+    clearInterval() {}, confirm: () => true, File, ...overrides,
+  });
+  const run = script => vm.runInContext(script, ctx);
+  run(`
+    _hydrationState = 'ready';
+    _activeDate = '2026-03-01';
+    document.getElementById('logDateInput').value = _activeDate;
+    renderLogPreview = renderHeroStats = renderFileStatus = renderNeglected = () => {};
+  `);
+  return { ctx, run, field };
+}
+
+test('quick-add preserves free sets, external loads and markers under both notations', () => {
+  for (const inv of [false, true]) {
+    const { ctx, field, run } = diaryFixture();
+    run('State.exOpts.DIPS = {inv:' + inv + '}');
+    field('qaAbbr').value = 'DIPS';
+    for (const [reps, weight, bang] of [[9, '', false], [6, '2.5', true], [12, '1', false], [8, '5', true]]) {
+      field('qaReps').value = String(reps);
+      field('qaWeight').value = weight;
+      ctx.handleQuickAdd(bang);
+    }
+    const ex = ctx.parseWorkoutLine(field('logInput').value);
+    assert.deepEqual(plain(ex.segments.map(s => [s.reps, s.weight, s.bang])), [
+      [9, null, null], [6, 2.5, '!'], [12, 1, null], [8, 5, '!'],
+    ]);
+    assert.equal(ex.volume, 67);
+  }
+  const { ctx } = diaryFixture();
+  assert.deepEqual(plain(ctx.parseWorkoutLine('BP 10! + 8 @60!').segments.map(s => s.bang)), ['!', '!']);
+  assert.deepEqual(plain(ctx.parseWorkoutLine('BP 10 + 8 @60').segments.map(s => s.weight)), [60, 60]);
+});
+
+test('SFA is invariant across adjacent lines in the report, detail and weekly totals', () => {
+  const { run } = diaryFixture();
+  const result = run(`
+    const joined = parseAllLines('BP 12@30 + 8@60!');
+    const split = parseAllLines('BP 12@30\\nBP 8@60!');
+    State.muscleGroups = { BP: {petto: 1} };
+    const tally = exercises => SFA.forSessions([{ date: '2026-03-01', exercises }], State.muscleGroups);
+    const rows = SFA.sessionRows(split, State.muscleGroups, taraDi);
+    State.contoAperto = 'BP#0';
+    ({
+      joined: tally(joined), split: tally(split), credits: rows.map(r => r.total[1]),
+      html: renderPreviewEntries(split, '2026-03-01', ''),
+      separate: SFA.sessionRows([split[0], parseWorkoutLine('SQ 8@60'), split[1]], State.muscleGroups)[0].total[1]
+    })
+  `);
+  assert.deepEqual(plain(result.joined), plain(result.split));
+  assert.deepEqual(plain(result.credits), [0, 1]);
+  assert.match(result.html, /ceduto a 8@60/);
+  assert.ok(result.separate > 0);
+});
+
+test('export uses the visible revision during the gesture and restores incomplete drafts', async () => {
+  let shared;
+  const { ctx, field, run } = diaryFixture({
+    navigator: { canShare: () => true, share({ files }) { shared = files[0]; return Promise.resolve(); } },
+  });
+  run("State.pendingDrafts['2026-02-27'] = 'SQ 3x\\n// appunto';");
+  field('logInput').value = 'BP 3x8@60';
+  ctx.captureCurrentDraftSync();
+  const exporting = ctx.handleDownloadFile();
+  assert.ok(shared, 'share must start before yielding the user gesture');
+  await exporting;
+  const snapshot = await shared.text();
+  const parsed = ctx.txtToSessions(snapshot);
+  assert.equal(parsed.sessions[0].raw, 'BP 3x8@60');
+  assert.equal(parsed.drafts['2026-02-27'], 'SQ 3x\n// appunto');
+  let writes;
+  ctx.recordImport = values => { writes = values; };
+  run('DB.setMany = async values => recordImport(values)');
+  assert.equal(await ctx.importFromText(snapshot, 'copia.txt'), true);
+  assert.equal(writes.draft_v1['2026-02-27'], parsed.drafts['2026-02-27']);
+  assert.equal(run("State.pendingDrafts['2026-02-27']"), parsed.drafts['2026-02-27']);
+  for (const invalid of ['2026-02-30', '2026-2-2', '2026-02-01x']) {
+    assert.throws(() => ctx.txtToSessions('# ' + invalid + '\nBP 3x8@60\n\n# 2026-02-28\nSQ 3x8@65'), /Data non valida/);
+  }
+});
+
+test('a slow linked file and all queued writes keep their original contents and destination', async () => {
+  const { ctx, run } = diaryFixture();
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const first = new Promise(resolve => { started = resolve; });
+  const writes = [];
+  function file(name, slow) {
+    return { name, async createWritable() {
+      if (slow) { started(); await gate; }
+      return { async write(content) { writes.push([name, content]); }, async close() {} };
+    } };
+  }
+  ctx.fileA = file('A', true);
+  ctx.fileB = file('B', false);
+  run("State.fileHandle = fileA; State.sessions = [{date: _activeDate, raw: 'BP 8@60'}]");
+  const a = ctx.queueFsSave();
+  await first;
+  run("State.sessions = [{date: _activeDate, raw: 'BP 9@60'}]");
+  const queued = ctx.queueFsSave();
+  run('DB.setMany = async () => {}');
+  await ctx.handleNewFile();
+  run('State.fileHandle = fileB');
+  const b = ctx.queueFsSave();
+  release();
+  await Promise.all([a, queued, b]);
+  assert.deepEqual(writes.map(([name, txt]) => [name, txt.trim()]), [
+    ['A', '# 2026-03-01\nBP 8@60'], ['A', '# 2026-03-01\nBP 9@60'], ['B', ''],
+  ]);
+});
+
+test('failure of an older save cannot roll back a newer recovery entry after leaving the date', async () => {
+  const { ctx, run, field } = diaryFixture();
+  let reject;
+  ctx.saveGate = new Promise((resolve, fail) => { reject = fail; });
+  run('DB.mutateWorkout = () => saveGate');
+  field('logInput').value = 'BP 8@60';
+  ctx.captureCurrentDraftSync();
+  const older = ctx.autosaveCommit();
+  await flushTasks();
+  field('logInput').value += '\nSQ 8@65';
+  ctx.captureCurrentDraftSync();
+  run("_activeDate = '2026-03-02'");
+  field('logInput').value = '';
+  reject(new Error('quota'));
+  assert.equal(await older, false);
+  assert.equal(run("getRecoveryJournal()['2026-03-01'].raw"), 'BP 8@60\nSQ 8@65');
+  assert.equal(run("State.pendingDrafts['2026-03-01']"), 'BP 8@60\nSQ 8@65');
+});
+
+test('browsing a thousand days writes nothing and a normal edit writes only its own session', async () => {
+  const records = Array.from({length: 1000}, (_, i) => ({
+    date: new Date(Date.UTC(2026, 1, 28 - i)).toISOString().slice(0, 10), raw: 'BP 8@60',
+  }));
+  const db = transactionalIndexedDB({sessions_v1: records, draft_v1: {}});
+  const { ctx, run, field } = diaryFixture({ indexedDB: db.indexedDB });
+  await run("DB.getMany([CONFIG.SESSIONS]).then(v => { replaceSessionsInMemory(normalizeStoredSessions(v[CONFIG.SESSIONS])); State.sessions.forEach(s => _durableRawByDate.set(s.date, s.raw)); })");
+  for (const date of ['2026-02-28', '2026-03-01', '2026-02-27']) {
+    field('logDateInput').value = date;
+    ctx.handleLogDateChange();
+  }
+  await flushTasks();
+  assert.deepEqual(db.writes, []);
+  const other = run("getSessByDate().get('2026-02-28')");
+  field('logInput').value = 'BP 10@60';
+  ctx.captureCurrentDraftSync();
+  await ctx.autosaveCommit();
+  assert.deepEqual(db.writes.filter(([store]) => store === 'sessions_by_date'), [['sessions_by_date', '2026-02-27']]);
+  assert.equal(other, run("getSessByDate().get('2026-02-28')"));
+  field('logInput').value += '\nSQ 3x';
+  ctx.captureCurrentDraftSync();
+  db.writes.length = 0;
+  await ctx.stashCurrentDraft();
+  assert.deepEqual(db.writes, [['kv', 'draft_v1']]);
+});
+
+test('reading a saved draft leaves the journal and the database untouched', async () => {
+  const localStorage = memoryLocalStorage();
+  const { ctx, run, field } = diaryFixture({localStorage});
+  let writes = 0;
+  const original = localStorage.setItem.bind(localStorage);
+  localStorage.setItem = (...args) => { writes++; return original(...args); };
+  ctx.unexpectedMutation = () => assert.fail('reading a draft started a database mutation');
+  run(`
+    DB.mutateWorkout = unexpectedMutation;
+    _durableDraftRawByDate.set(_activeDate, 'SQ 3x');
+    State.pendingDrafts[_activeDate] = 'SQ 3x';
+    _logInputDirty = true;
+  `);
+  field('logInput').value = 'SQ 3x';
+  field('logDateInput').value = '2026-02-28';
+  ctx.handleLogDateChange();
+  await flushTasks();
+  assert.equal(writes, 0);
+});
+
+test('legacy annotated dates remain readable and invalid headers fail before replacement', async () => {
+  const { ctx, run } = diaryFixture({console: {error() {}, warn() {}}});
+  const old = 'BP 3x8@60';
+  run("State.sessions = [{date: '2026-02-28', raw:'BP 3x8@60'}]");
+  ctx.rejectWrite = () => assert.fail('invalid import wrote to storage');
+  run('DB.setMany = rejectWrite');
+  const valid = '# 2026-02-28 Sabato\n' + old;
+  assert.equal(ctx.txtToSessions(valid).sessions[0].raw, old);
+  assert.equal(await ctx.importFromText(valid + '\n# 2026-02-30\nSQ 8@65', 'rotto.txt'), false);
+  assert.equal(run('State.sessions[0].raw'), old);
 });

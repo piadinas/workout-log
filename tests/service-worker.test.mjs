@@ -59,7 +59,7 @@ test('install precaches the complete first-frame shell', async () => {
   const added = [];
   const caches = {
     async open(cacheName) {
-      assert.equal(cacheName, 'ledger-workout-v15-ant-post');
+      assert.equal(cacheName, 'ledger-workout-v16-diario');
       return {
         async addAll(requests) { added.push(...requests); },
       };
@@ -83,7 +83,7 @@ test('canonical navigation returns the cached shell without starting network wor
   let fetchCalls = 0;
   const caches = {
     async open(cacheName) {
-      assert.equal(cacheName, 'ledger-workout-v15-ant-post');
+      assert.equal(cacheName, 'ledger-workout-v16-diario');
       return {
         async match(request) {
           assert.equal(request, INDEX);
@@ -122,7 +122,7 @@ test('canonical navigation repairs a missing cached shell from the network', asy
   };
   const caches = {
     async open(cacheName) {
-      assert.equal(cacheName, 'ledger-workout-v15-ant-post');
+      assert.equal(cacheName, 'ledger-workout-v16-diario');
       return {
         async match() { return undefined; },
         async put(request, response) { cachedResponses.push([request, response]); },
@@ -175,12 +175,13 @@ test('non-canonical documents bypass the app-shell handler', () => {
 });
 
 test('activation removes only this app\'s obsolete caches', async () => {
-  const current = 'ledger-workout-v15-ant-post';
+  const current = 'ledger-workout-v16-diario';
   const deleted = [];
   const caches = {
     async keys() {
       return [
         current,
+        'ledger-workout-v15-ant-post',
         'ledger-workout-v14-sfa-neon',
         'ledger-workout-v13-diario',
         'ledger-workout-v12-scheda',
@@ -200,6 +201,7 @@ test('activation removes only this app\'s obsolete caches', async () => {
   await Promise.all(waits);
 
   assert.deepEqual(deleted.sort(), [
+    'ledger-workout-v15-ant-post',
     'ledger-workout-v14-sfa-neon',
     'ledger-workout-v13-diario',
     'ledger-workout-v12-scheda',
@@ -252,4 +254,23 @@ test('a cacheable asset response does not finish until cache.put commits', async
   put.resolve();
   assert.equal(await dispatched.response, networkResponse);
   assert.equal(settled, true);
+});
+
+test('successful network responses survive unavailable cache storage and failed cache writes', async () => {
+  for (const brokenOpen of [true, false]) {
+    const caches = { async open() {
+      if (brokenOpen) throw new Error('unavailable');
+      return { async match() {}, async put() { throw new Error('quota'); } };
+    } };
+    const fresh = { ok: true, type: 'basic', redirected: false, url: INDEX, clone() { return this; } };
+    const listeners = loadWorker({ caches, fetchImpl: async () => fresh });
+    for (const request of [
+      { method:'GET', mode:'navigate', url:SCOPE },
+      { method:'GET', destination:'script', url:new URL('app.js', SCOPE).href },
+    ]) {
+      const dispatched = fetchEvent(request);
+      listeners.get('fetch')(dispatched.event);
+      assert.equal(await dispatched.response, fresh);
+    }
+  }
 });

@@ -1,4 +1,4 @@
-const CACHE = 'ledger-workout-v15-ant-post';
+const CACHE = 'ledger-workout-v16-diario';
 const LEGACY_CACHES = new Set([
   'workout-v8-daylight',
   'workout-v7-debug-fixes',
@@ -19,6 +19,16 @@ function isCanonicalDocument(url) {
     (url.pathname === SCOPE_URL.pathname || url.pathname === new URL(INDEX_URL).pathname);
 }
 
+async function matchCached(request) {
+  try { return await (await caches.open(CACHE)).match(request); }
+  catch { return undefined; }
+}
+
+async function cacheResponse(request, response) {
+  try { await (await caches.open(CACHE)).put(request, response.clone()); }
+  catch { /* La risposta di rete resta utilizzabile anche con cache piena. */ }
+}
+
 async function fetchFreshShell() {
   const response = await fetch(new Request(INDEX_URL, {
     cache: 'no-cache',
@@ -28,8 +38,7 @@ async function fetchFreshShell() {
   if (!response.ok || response.type !== 'basic' || response.redirected || !isCanonicalDocument(finalUrl)) {
     throw new Error('Risposta shell non valida');
   }
-  const cache = await caches.open(CACHE);
-  await cache.put(INDEX_URL, response.clone());
+  await cacheResponse(INDEX_URL, response);
   return response;
 }
 
@@ -63,8 +72,7 @@ self.addEventListener('fetch', event => {
     if (!isCanonicalDocument(url)) return;
 
     event.respondWith((async () => {
-      const shellCache = await caches.open(CACHE);
-      const cached = await shellCache.match(INDEX_URL);
+      const cached = await matchCached(INDEX_URL);
       if (cached) return cached;
       try {
         return await fetchFreshShell();
@@ -81,13 +89,12 @@ self.addEventListener('fetch', event => {
   const cacheableOrigin = url.origin === SCOPE_URL.origin || FONT_HOSTS.has(url.hostname);
   if (!cacheableOrigin) return;
   event.respondWith((async () => {
-    const cached = await caches.match(request);
+    const cached = await matchCached(request);
     if (cached) return cached;
     try {
       const response = await fetch(request);
       if (response.ok || response.type === 'opaque') {
-        const cache = await caches.open(CACHE);
-        await cache.put(request, response.clone());
+        await cacheResponse(request, response);
       }
       return response;
     } catch {
