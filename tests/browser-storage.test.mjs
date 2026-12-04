@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+// Runs inside a disposable browser profile. These checks use real versionchange
+// transactions, the production HTML loader, DOM events and a second app window.
+async function exerciseDiary() {
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  function openLegacy() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('workout_log_v1', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('kv');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => resolve(req.result);
+    });
+  }
+  async function seed(db, data) {
+    const tx = db.transaction('kv', 'readwrite');
+    for (const [key, value] of Object.entries(data)) tx.objectStore('kv').put(value, key);
+    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+    db.close();
+  }
+  const date = '2026-02-28';
+  const record = { date, raw: 'BP 8@60', bodyWeight: null };
+  let legacy = await openLegacy();
+  await seed(legacy, { sessions_v1: [record, record] });
+  let rejected = false;
+  try { await DB.open(); } catch { rejected = true; }
+  check(rejected, 'duplicate legacy dates must abort the upgrade');
+  legacy = await openLegacy();
+  const original = legacy.transaction('kv').objectStore('kv').get('sessions_v1');
+  await new Promise(resolve => { original.onsuccess = resolve; });
+  check(original.result.length === 2, 'rollback must preserve both source records');
+  await seed(legacy, { sessions_v1: [record], draft_v1: { '2026-02-27': 'SQ 3x' }, glossary_v1: { BP:'Panca' } });
+
+  async function launch() {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    frame.src = '/index.html';
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      const win = frame.contentWindow;
+      if (win?.initApp && win.eval('_hydrationState === "ready"')) return win;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error('editor did not finish hydration');
+  }
+
+  const app = await launch();
+  const second = await launch();
+  const id = name => app.document.getElementById(name);
+  function chooseDay(day) {
+    id('logDateInput').value = day;
+    id('logDateInput').dispatchEvent(new app.Event('change', { bubbles: true }));
+  }
+  chooseDay(date);
+  check(id('logInput').value === record.raw, 'legacy session did not reach the editor');
+  id('dayPrev').click();
+  check(id('logInput').value === 'SQ 3x', 'previous-day button did not restore the draft');
+  id('dayNext').click();
+  check(id('logInput').value === record.raw, 'next-day button did not restore the workout');
+  check(app.eval('State.glossary.BP') === 'Panca', 'migration lost the glossary');
+
+  chooseDay('2026-03-01');
+  for (const [reps, weight] of [['9', ''], ['6', '2.5']]) {
+    id('qaAbbr').value = 'DIPS';
+    id('qaReps').value = reps;
+    id('qaWeight').value = weight;
+    id('btnQaAdd').click();
+  }
+  const visible = id('logInput').value;
+  let shared;
+  Object.defineProperties(app.navigator, {
+    canShare: {value: () => true}, share: {value: ({files}) => { shared = files[0]; return Promise.resolve(); }},
+  });
+  id('btnFileMenu').click();
+  app.document.querySelector('[data-fm="export"]').click();
+  check(!!shared, 'share was not called during the click');
+  const copy = app.txtToSessions(await shared.text());
+  check(copy.sessions.find(s => s.date === '2026-03-01')?.exercises[0].volume === 15, 'immediate export lost the zavorra');
+  check(copy.drafts['2026-02-27'] === 'SQ 3x', 'immediate export lost another draft');
+  check(await app.autosaveCommit(), 'first edit failed');
+
+  const otherInput = second.document.getElementById('logInput');
+  const otherDate = second.document.getElementById('logDateInput');
+  otherDate.value = '2026-03-02';
+  otherDate.dispatchEvent(new second.Event('change'));
+  otherInput.value = 'LM 8@50';
+  otherInput.dispatchEvent(new second.Event('input'));
+  check(await second.autosaveCommit(), 'second window edit failed');
+  check(second.eval("getSessByDate().get('2026-03-01')?.raw") === visible, 'second window missed first window commit');
+
+  const reopened = await launch();
+  check(reopened.eval('State.sessions.length') === 3, 'reopening lost an independent date');
+  check(reopened.eval("State.pendingDrafts['2026-02-27']") === 'SQ 3x', 'reopening lost a draft');
+}
+
+const enabled = Boolean(process.env.LEDGER_TEST_CHROME || process.env.GITHUB_ACTIONS);
+test('Chromium migrates or rolls back a v1 diary atomically, navigates, exports and reopens it', {
+  skip: enabled ? false : 'Set LEDGER_TEST_CHROME to a Chrome executable, or run on GitHub Actions',
+  timeout: 60000,
+}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), 'ledger-browser-'));
+  const root = new URL('../', import.meta.url);
+  const files = new Map([
+    ['/index.html','text/html'], ['/app.js','text/javascript'], ['/sw.js','text/javascript'],
+    ['/icon.png','image/png'], ['/manifest.json','application/json'],
+  ]);
+  let finish;
+  const result = new Promise(resolve => { finish = resolve; });
+  const server = createServer(async (req, res) => {
+    if (req.url === '/result' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      res.end(); finish(body); return;
+    }
+    if (req.url === '/check') {
+      res.writeHead(200, {'Content-Type':'text/html'});
+      res.end('<body><script src="/app.js"></script><script>(' + exerciseDiary.toString() +
+        ')().then(() => "ok", e => e.stack || String(e)).then(body => fetch("/result", {method:"POST", body}));</script></body>');
+      return;
+    }
+    if (!files.has(req.url)) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, {'Content-Type':files.get(req.url)});
+    res.end(await readFile(new URL(req.url.slice(1), root)));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+  const browser = spawn(process.env.LEDGER_TEST_CHROME || 'google-chrome', [
+    '--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--user-data-dir=' + profile, 'http://127.0.0.1:' + port + '/check',
+  ], {stdio: 'ignore'});
+  const stopped = once(browser, 'exit');
+  const timeout = setTimeout(() => finish('browser did not report a result'), 45000);
+  t.after(async () => {
+    clearTimeout(timeout);
+    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
+      browser.kill(); await stopped.catch(() => {});
+    }
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(profile, {recursive:true, force:true, maxRetries:3});
+  });
+  const outcome = await Promise.race([result, stopped.then(([code]) => 'browser exited with ' + code)]);
+  assert.equal(outcome, 'ok');
+});

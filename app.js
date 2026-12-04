@@ -5,14 +5,33 @@ const DB = (() => {
   let _db = null;
   let _openPromise = null;
 
+  const DAYS = 'sessions_by_date';
+  const REVISION = 'sessions_revision';
+  let knownRevision = null;
+
   function open() {
     if (_db) return Promise.resolve(_db);
     if (_openPromise) return _openPromise;
     _openPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open('workout_log_v1', 1);
+      const req = indexedDB.open('workout_log_v1', 2);
       req.onupgradeneeded = e => {
         const db = e.target.result;
-        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+        const tx = req.transaction;
+        const kv = db.objectStoreNames.contains('kv') ? tx.objectStore('kv') : db.createObjectStore('kv');
+        const days = db.createObjectStore(DAYS);
+        const legacy = kv.get(CONFIG.SESSIONS);
+        legacy.onsuccess = () => {
+          if (legacy.result == null) return;
+          try {
+            if (!Array.isArray(legacy.result)) throw new Error('Archivio sessioni non valido');
+            for (const session of legacy.result) {
+              if (!isRealISODate(session?.date) || typeof session.raw !== 'string') throw new Error('Sessione non valida');
+              days.add(session, session.date); // una data duplicata annulla l'intero upgrade
+            }
+            kv.put(1, REVISION);
+            kv.delete(CONFIG.SESSIONS);
+          } catch { tx.abort(); }
+        };
       };
       req.onsuccess = e => {
         _db = e.target.result;
@@ -35,14 +54,23 @@ const DB = (() => {
   async function getMany(keys) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction('kv', 'readonly');
+      const withDays = keys.includes(CONFIG.SESSIONS);
+      const tx = db.transaction(withDays ? ['kv', DAYS] : 'kv', 'readonly');
       const store = tx.objectStore('kv');
       const values = {};
+      const revision = withDays ? store.get(REVISION) : null;
       keys.forEach(key => {
-        const req = store.get(key);
+        const req = key === CONFIG.SESSIONS ? tx.objectStore(DAYS).getAll() : store.get(key);
         req.onsuccess = () => { values[key] = req.result ?? null; };
       });
-      tx.oncomplete = () => resolve(values);
+      tx.oncomplete = () => {
+        if (withDays) {
+          knownRevision = revision.result || 0;
+          // Distingue la prima apertura da un quaderno svuotato esplicitamente.
+          if (!knownRevision && !values[CONFIG.SESSIONS]?.length) values[CONFIG.SESSIONS] = null;
+        }
+        resolve(values);
+      };
       tx.onerror = () => reject(tx.error || new Error('Lettura archivio locale non riuscita'));
       tx.onabort = () => reject(tx.error || new Error('Lettura archivio locale interrotta'));
     });
@@ -56,10 +84,34 @@ const DB = (() => {
   async function setMany(values) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction('kv', 'readwrite');
+      const withDays = Object.hasOwn(values, CONFIG.SESSIONS);
+      const tx = db.transaction(withDays ? ['kv', DAYS] : 'kv', 'readwrite');
       const store = tx.objectStore('kv');
-      Object.entries(values).forEach(([key, value]) => store.put(value, key));
-      tx.oncomplete = () => resolve();
+      let revision;
+      try {
+        for (const [key, value] of Object.entries(values)) {
+          if (key !== CONFIG.SESSIONS) { store.put(value, key); continue; }
+          const days = tx.objectStore(DAYS);
+          days.clear();
+          for (const session of value) {
+            if (!isRealISODate(session?.date) || typeof session.raw !== 'string') throw new Error('Sessione non valida');
+            days.add(session, session.date);
+          }
+          const read = store.get(REVISION);
+          read.onsuccess = () => {
+            revision = (read.result || 0) + 1;
+            store.put(revision, REVISION);
+          };
+        }
+      } catch (error) {
+        tx.abort();
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => {
+        if (withDays) knownRevision = revision;
+        resolve();
+      };
       tx.onerror = () => reject(tx.error || new Error('Scrittura archivio locale non riuscita'));
       tx.onabort = () => reject(tx.error || new Error('Scrittura archivio locale interrotta'));
     });
@@ -75,20 +127,20 @@ const DB = (() => {
   async function mutateWorkout(date, session, draftRaw, options = {}) {
     const db = await open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction('kv', 'readwrite');
+      const withDay = session !== undefined;
+      const tx = db.transaction(withDay ? ['kv', DAYS] : 'kv', 'readwrite');
       const store = tx.objectStore('kv');
-      const sessionsReq = store.get(CONFIG.SESSIONS);
+      const days = withDay ? tx.objectStore(DAYS) : null;
+      const dayReq = days?.get(date);
+      const revisionReq = withDay ? store.get(REVISION) : null;
       const draftReq = store.get(CONFIG.DRAFT);
-      let sessionsReady = false, draftReady = false, result = null;
+      let result, revision;
+      let pending = withDay ? 3 : 1;
 
       const apply = () => {
-        if (!sessionsReady || !draftReady || result) return;
+        if (--pending) return;
         try {
-          const storedSessions = sessionsReq.result;
-          if (storedSessions != null && !Array.isArray(storedSessions)) {
-            throw new Error('Archivio sessioni non valido');
-          }
-          let sessions = (storedSessions || []).slice();
+          const currentSession = dayReq?.result || null;
           const storedDraft = draftReq.result;
           let drafts = {};
           if (storedDraft && typeof storedDraft === 'object') {
@@ -106,7 +158,6 @@ const DB = (() => {
           let draftMerged = false, draftPreserved = false;
           if (session && options.protectConcurrent) {
             const candidateRaw = String(session.raw || '').trim();
-            const currentSession = sessions.find(item => item && item.date === date);
             const currentSessionRaw = String(currentSession?.raw || '').trim();
             const currentDraftRaw = String(drafts[date] || '').trim();
             const recoveryBase = options.recoveryEntry?.baseKnown === true
@@ -157,11 +208,21 @@ const DB = (() => {
             }
           }
 
-          if (nextSession !== undefined) {
-            sessions = sessions.filter(item => item && item.date !== date);
-            if (nextSession !== null) sessions.push(nextSession);
-            sessions.sort((a, b) => b.date.localeCompare(a.date));
+          if (withDay) {
+            revision = revisionReq.result || 0;
+            const missedChanges = revision !== knownRevision;
+            if (nextSession !== undefined && (nextSession?.raw ?? null) !== (currentSession?.raw ?? null)) {
+              if (nextSession) days.put(nextSession, date);
+              else days.delete(date);
+              store.put(++revision, REVISION);
+            }
+            if (missedChanges) {
+              // Un’altra scheda ha modificato lo storico dopo la nostra ultima lettura.
+              const all = days.getAll();
+              all.onsuccess = () => { result.sessions = all.result; };
+            }
           }
+          const previousDraft = drafts[date];
           if (nextDraftRaw !== undefined) {
             const currentDraftRaw = typeof drafts[date] === 'string' ? drafts[date] : '';
             if (typeof nextDraftRaw === 'string' && nextDraftRaw.trim()) {
@@ -185,18 +246,22 @@ const DB = (() => {
             }
           }
 
-          store.put(sessions, CONFIG.SESSIONS);
-          store.put(drafts, CONFIG.DRAFT);
-          result = { sessions, drafts, merged, conflicted, draftMerged, draftPreserved };
+          if (drafts[date] !== previousDraft) store.put(drafts, CONFIG.DRAFT);
+          result = { session: nextSession === undefined ? currentSession : nextSession,
+            drafts, merged, conflicted, draftMerged, draftPreserved };
         } catch (error) {
           try { tx.abort(); } catch {}
           reject(error);
         }
       };
 
-      sessionsReq.onsuccess = () => { sessionsReady = true; apply(); };
-      draftReq.onsuccess = () => { draftReady = true; apply(); };
-      tx.oncomplete = () => resolve(result);
+      if (dayReq) dayReq.onsuccess = apply;
+      if (revisionReq) revisionReq.onsuccess = apply;
+      draftReq.onsuccess = apply;
+      tx.oncomplete = () => {
+        if (withDay) knownRevision = revision;
+        resolve(result);
+      };
       tx.onerror = () => reject(tx.error || new Error('Salvataggio allenamento non riuscito'));
       tx.onabort = () => reject(tx.error || new Error('Salvataggio allenamento interrotto'));
     });
@@ -395,8 +460,8 @@ function mergeWithoutDataLoss(baseRaw, candidateRaw, recoveryEntry) {
   if (!base) return { raw: candidateRaw || '', merged: false };
   if (!candidate || candidate === base) return { raw: baseRaw, merged: false };
   const basedOnCurrent = recoveryEntry?.baseKnown === true && recoveryEntry.baseRaw?.trim() === base;
-  if (basedOnCurrent || candidate.startsWith(base)) return { raw: candidateRaw, merged: false };
-  if (base.includes(candidate)) return { raw: baseRaw, merged: false };
+  if (basedOnCurrent || candidate.startsWith(base + '\n')) return { raw: candidateRaw, merged: false };
+  if (('\n' + base + '\n').includes('\n' + candidate + '\n')) return { raw: baseRaw, merged: false };
   return { raw: base + '\n' + candidate, merged: true };
 }
 
@@ -440,10 +505,44 @@ function queueLocalWrite(operation) {
 
 function replaceSessionsInMemory(sessions) {
   State.sessions = Array.isArray(sessions) ? sessions : [];
-  // Gli esercizi salvati sono una cache del testo: per le sigle con una
-  // notazione esplicita si rileggono, così valgono le opzioni attuali.
-  reparseNotation(Object.keys(State.exOpts).filter(a => typeof State.exOpts[a].inv === 'boolean'));
   _prCacheVer++;
+}
+
+function updateSessionInMemory(date, session) {
+  const index = getSessByDate();
+  const previous = index.get(date);
+  if (previous === session || (!previous && !session)) return;
+  if (previous) {
+    const pos = State.sessions.indexOf(previous);
+    if (session) State.sessions[pos] = session;
+    else State.sessions.splice(pos, 1);
+  } else {
+    const pos = State.sessions.findIndex(item => item.date < date);
+    State.sessions.splice(pos < 0 ? State.sessions.length : pos, 0, session);
+  }
+  if (session) index.set(date, session);
+  else index.delete(date);
+  _sessByDateVer = ++_prCacheVer;
+}
+
+function applyCommittedDay(date, committed) {
+  if (committed.sessions) {
+    // Solo dopo una scrittura esterna serve riallineare anche le altre date.
+    const all = normalizeStoredSessions(committed.sessions);
+    replaceSessionsInMemory(all);
+    _durableRawByDate.clear();
+    for (const item of all) _durableRawByDate.set(item.date, item.raw.trim());
+  } else {
+    const stored = committed.session;
+    if (stored) {
+      if (getSessByDate().get(date)?.raw !== stored.raw) updateSessionInMemory(date, normalizeStoredSession(stored));
+      _durableRawByDate.set(date, stored.raw.trim());
+    } else {
+      updateSessionInMemory(date, null);
+      _durableRawByDate.delete(date);
+    }
+  }
+  return _durableRawByDate.get(date) || '';
 }
 
 function sessionForStorage(session) {
@@ -457,6 +556,7 @@ function hasUserData() {
     Object.keys(State.pendingDrafts).length > 0 ||
     Object.keys(State.glossary).length > 0 ||
     Object.keys(State.muscleGroups).length > 0 ||
+    Object.keys(State.exOpts).length > 0 ||
     !!document.getElementById('logInput')?.value.trim() ||
     Object.keys(getRecoveryJournal()).length > 0;
 }
@@ -481,6 +581,9 @@ function setDatasetBusy(busy) {
 function beginDatasetMutation() {
   const hadGlossaryDebounce = _glossaryDebounce !== null;
   const hadMuscleGroupsDebounce = _muscleGroupsDebounce !== null;
+  const hadExOptsDebounce = _exOptsDebounce !== null;
+  clearTimeout(_exOptsDebounce);
+  _exOptsDebounce = null;
   clearTimeout(_previewTimer);
   clearTimeout(_commitTimer);
   clearTimeout(_draftTimer);
@@ -497,6 +600,7 @@ function beginDatasetMutation() {
     journal: Object.fromEntries(Object.entries(getRecoveryJournal()).map(([date, entry]) => [date, entry.raw])),
     hadGlossaryDebounce,
     hadMuscleGroupsDebounce,
+    hadExOptsDebounce,
   };
 }
 
@@ -504,6 +608,7 @@ async function resumeAuxiliaryPersistence(operation) {
   const jobs = [];
   if (operation?.hadGlossaryDebounce) jobs.push(persistGlossary());
   if (operation?.hadMuscleGroupsDebounce) jobs.push(persistMuscleGroups());
+  if (operation?.hadExOptsDebounce) jobs.push(persistExOpts());
   if (!jobs.length) return true;
   const results = await Promise.all(jobs);
   return results.every(Boolean);
@@ -589,6 +694,7 @@ async function persistConcurrentDrafts(dates, currentDate) {
       _durableDraftRawByDate.set(date, savedDraft);
       _inputBaseRawByDate.set(date, savedDraft);
       clearRecoveryDraft(date, raw);
+      if (State.fileHandle && (savedDraft !== undefined || knownDraftAtStart)) queueFsSave();
       if (committed?.draftMerged) showToast('Bozze concorrenti conservate insieme');
     } catch (error) {
       console.error('Concurrent draft save failed', error);
@@ -622,13 +728,27 @@ function getSessByDate() {
   return _sessByDate;
 }
 
-let _fsBusy = false, _fsPending = false;
-async function queueFsSave() {
-  if (_fsBusy) { _fsPending = true; return; }
-  _fsBusy = true;
-  try { await handleSaveToFs({ silent: true }); } catch {}
-  _fsBusy = false;
-  if (_fsPending) { _fsPending = false; queueFsSave(); }
+// Ogni scrittura cattura destinazione e contenuto PRIMA di qualunque attesa.
+let _fileWriteChain = Promise.resolve();
+let _notebookVersion = 0;
+function queueFsSave(handle = State.fileHandle, content = notebookText()) {
+  if (!handle) return Promise.resolve(false);
+  const write = async () => {
+    let stream;
+    try {
+      stream = await handle.createWritable();
+      await stream.write(content);
+      await stream.close();
+      return true;
+    } catch (error) {
+      try { await stream?.abort(); } catch {}
+      showToast('Copia su file non riuscita · ' + (handle.name || 'file collegato'));
+      return false;
+    }
+  };
+  const saved = _fileWriteChain.then(write, write);
+  _fileWriteChain = saved;
+  return saved;
 }
 function getCachedPRs() {
   if (_prCachedVer !== _prCacheVer) {
@@ -710,12 +830,8 @@ async function retryInactiveDate(date) {
         recoveryEntry: recoveryMetadataForDate(date),
       }));
     }
-    const committedSessions = normalizeStoredSessions(committed?.sessions || State.sessions);
-    const committedDrafts = normalizeStoredDrafts(committed?.drafts || {});
-    replaceSessionsInMemory(committedSessions);
-    _durableRawByDate.clear();
-    committedSessions.forEach(item => _durableRawByDate.set(item.date, item.raw.trim()));
-    const savedSessionRaw = committedSessions.find(item => item.date === date)?.raw || '';
+    const savedSessionRaw = parsed.valid ? applyCommittedDay(date, committed) : _durableRawByDate.get(date);
+    const committedDrafts = normalizeStoredDrafts(committed.drafts);
     const savedDraftRaw = committedDrafts[date];
     if (savedDraftRaw !== undefined) {
       State.pendingDrafts[date] = savedDraftRaw;
@@ -795,6 +911,9 @@ async function autosaveCommit() {
   if (!_activeDate) return false;
   const date = _activeDate;
   const raw = document.getElementById('logInput').value.trim();
+  if (!_logInputDirty && State.pendingDrafts[date] === undefined &&
+      raw === (_durableRawByDate.get(date) || '')) return true;
+  const revision = _inputRevisionByDate.get(date);
   const journaled = journalDraft(date, raw);
   if (_datasetBusy) {
     if (raw) State.pendingDrafts[date] = raw;
@@ -870,10 +989,7 @@ async function autosaveCommit() {
   }
 
   const nextSession = { date, raw, exercises, bodyWeight: bwLine ? bwLine.weight : null, lines: allLines };
-  replaceSessionsInMemory([
-    ...State.sessions.filter(s => s.date !== date),
-    nextSession,
-  ].sort((a, b) => b.date.localeCompare(a.date)));
+  updateSessionInMemory(date, nextSession);
   State.pendingDrafts[date] = raw;
   _saveState = 'saving';
   renderFileStatus();
@@ -885,12 +1001,8 @@ async function autosaveCommit() {
       null,
       { protectConcurrent: true, recoveryEntry },
     ));
-    const committedSessions = normalizeStoredSessions(committed?.sessions || []);
-    const committedDrafts = normalizeStoredDrafts(committed?.drafts || {});
-    replaceSessionsInMemory(committedSessions);
-    _durableRawByDate.clear();
-    committedSessions.forEach(item => _durableRawByDate.set(item.date, item.raw.trim()));
-    const savedSessionRaw = committedSessions.find(item => item.date === date)?.raw || '';
+    const savedSessionRaw = applyCommittedDay(date, committed);
+    const committedDrafts = normalizeStoredDrafts(committed.drafts);
     const savedDraftRaw = committedDrafts[date];
     const currentRaw = _activeDate === date ? document.getElementById('logInput').value.trim() : null;
     clearRecoveryDraft(date, raw);
@@ -946,8 +1058,10 @@ async function autosaveCommit() {
   } catch (error) {
     // Lo State ottimistico non è prova di durata: il journal resta presente e
     // il confronto con _durableRawByDate consentirà un vero retry.
-    State.pendingDrafts[date] = raw;
-    journalDraft(date, raw);
+    if (revision === _inputRevisionByDate.get(date)) {
+      State.pendingDrafts[date] = raw;
+      if (!journaled && !getRecoveryJournal()[date]) journalDraft(date, raw);
+    }
     _saveState = 'error';
     renderFileStatus();
     if (!_persistErrorShown) {
@@ -968,6 +1082,8 @@ function stashCurrentDraft() {
   const date = _activeDate;
   const raw = document.getElementById('logInput').value;
   const trimmed = raw.trim();
+  if (!_logInputDirty && State.pendingDrafts[date] === undefined &&
+      trimmed === (_durableRawByDate.get(date) || '')) return Promise.resolve(true);
   journalDraft(date, raw);
   const recoveryEntry = recoveryMetadataForDate(date);
   const durableRaw = _durableRawByDate.get(date);
@@ -994,11 +1110,7 @@ function stashCurrentDraft() {
     });
   })
     .then(committed => {
-      const committedSessions = normalizeStoredSessions(committed?.sessions || State.sessions);
-      const committedDrafts = normalizeStoredDrafts(committed?.drafts || {});
-      replaceSessionsInMemory(committedSessions);
-      _durableRawByDate.clear();
-      committedSessions.forEach(item => _durableRawByDate.set(item.date, item.raw.trim()));
+      const committedDrafts = normalizeStoredDrafts(committed.drafts);
       const savedDraft = committedDrafts[date];
       const stillShowingRaw = _activeDate === date &&
         document.getElementById('logInput').value === raw;
@@ -1022,6 +1134,7 @@ function stashCurrentDraft() {
         _inputBaseRawByDate.set(date, _durableRawByDate.get(date) || '');
       }
       clearRecoveryDraft(date, raw);
+      if (State.fileHandle && (savedDraft !== undefined || knownDraftAtStart)) queueFsSave();
       if (committed?.draftMerged) showToast('Bozze concorrenti conservate insieme');
       return true;
     })
@@ -1062,7 +1175,7 @@ function parseWorkoutLine(line, exOpts = State.exOpts) {
   const trailingW = rest.match(/^(.*?)\s*@\s*(\d+(?:[.,]\d+)?)\s*k?g?\s*(!{1,2})?\s*$/i);
   // "@peso" in fondo vale per tutti i segmenti (BP 10 + 8 @60). Negli esercizi
   // scritti come serie@ripetizioni no: "CR 15 + 1@12" sono 15 e 12 ripetizioni.
-  if (trailingW && !trailingW[1].includes('@') && !(inv && trailingW[1].includes('+'))) {
+  if (trailingW && !/rip\s*$/i.test(trailingW[1]) && !trailingW[1].includes('@') && !(inv && trailingW[1].includes('+'))) {
     rest = trailingW[1].trim();
     globalWeight = parseFloat(trailingW[2].replace(',', '.'));
     globalBang = trailingW[3] || null;
@@ -1074,6 +1187,11 @@ function parseWorkoutLine(line, exOpts = State.exOpts) {
   if (parts.some(p => !p.trim())) return null;
   const segments = parts.map(p => {
     p = p.trim();
+    // Forma esplicita prodotta quando peso globale o notazione inversa
+    // renderebbero ambigua la rilettura di una serie mista o zavorrata.
+    const literal = p.match(/^(?:(\d+)[xX×])?(\d+)rip\s*@\s*(\d+(?:[.,]\d+)?)(?:\s*kg)?\s*(w)?\s*(!{1,2})?$/i);
+    if (literal) return { count: +(literal[1] || 1), reps: +literal[2], weight: Number(literal[3].replace(',', '.')),
+      warm: !!literal[4], bang: literal[5] || null };
     const m = p.match(/^(\d+)[xX×](\d+)(?:\s*@\s*(\d+(?:[.,]\d+)?)\s*k?g?)?\s*(w)?\s*(!{1,2})?$/i);
     if (m) {
       return { count: +m[1], reps: +m[2], weight: m[3] ? parseFloat(m[3].replace(',','.')) : globalWeight,
@@ -1094,12 +1212,13 @@ function parseWorkoutLine(line, exOpts = State.exOpts) {
     !Number.isInteger(segment.reps) || segment.reps <= 0 ||
     (segment.weight !== null && (!Number.isFinite(segment.weight) || segment.weight <= 0)))) return null;
 
-  if (globalBang && !segments.some(sg => sg.bang)) segments[segments.length - 1].bang = globalBang;
+  if (globalBang) segments[segments.length - 1].bang = globalBang;
 
   // Notazione serie@ripetizioni (CR 1@12 = una serie da 12 a corpo libero):
   // dopo @ ci sono le ripetizioni, prima il carico; "1" prima di @ vuol dire
   // solo corpo. Vale segmento per segmento: CR 15 (senza @) resta com'è.
-  if (inv) segments.forEach(sg => {
+  if (inv) segments.forEach((sg, i) => {
+    if (/rip\s*@/i.test(parts[i])) return;
     if (sg.weight == null || !Number.isInteger(sg.weight) || sg.weight < 1) return;
     const prima = sg.reps; sg.reps = sg.weight; sg.weight = prima === 1 ? null : prima;
   });
@@ -1299,7 +1418,7 @@ function applyExOptsDetection() {
   showToast(msgs.join(' · ') + ' · si cambia in Nomi', 8000);
   return true;
 }
-const exOptsFor = (abbr, marcata) => ({ marcata: !!marcata, tara: taraDi(abbr) });
+
 
 /* ───────────────────────────────────────────────────────────────────
    3b. Muscoli e conteggio frazionario
@@ -1631,8 +1750,10 @@ const SFA = (() => {
   // Muscoli e gruppi di lettura: dentro un gruppo un set fisico vale al
   // massimo 1 (OHP = delt-ant 1 + delt-lat ½ resta UN set di spalle).
   function forExercise(ex, groups, opts) {
-    const a = analyze(ex, opts);
-    const map = (groups || {})[ex.abbr];
+    return distribute(analyze(ex, opts), (groups || {})[ex.abbr]);
+  }
+
+  function distribute(a, map) {
     const mapped = !!(map && Object.keys(map).some(m => map[m] > 0));
     const perMuscle = {}, perGroup = {}, coefGruppo = {};
     if (mapped) for (const m in map) {
@@ -1649,15 +1770,47 @@ const SFA = (() => {
   // arrivato a cedimento. Dove non ce n'è nessuno non si può dire.
   const marcata = sess => ((sess && sess.exercises) || []).some(e => (e.segments || []).some(g => g.bang && !g.warm));
 
+  function sessionRows(exercises, groups, tara) {
+    const rows = [];
+    const marked = marcata({ exercises });
+    for (let i = 0; i < exercises.length;) {
+      const first = exercises[i];
+      let end = i + 1;
+      while (end < exercises.length && exercises[end].abbr === first.abbr) end++;
+      const opts = { marcata: marked, tara: tara ? tara(first.abbr) : 0 };
+      if (end === i + 1) {
+        rows.push(forExercise(first, groups, opts));
+      } else {
+        const block = exercises.slice(i, end);
+        const analysis = analyze({ segments: block.flatMap(ex => ex.segments) }, opts);
+        let seg = 0, set = 0;
+        for (const ex of block) {
+          const segCredit = analysis.segCredit.slice(seg, seg + ex.segments.length);
+          const count = segCredit.reduce((n, credits) => n + credits.length, 0);
+          const sets = analysis.sets.slice(set, set + count);
+          const total = [0, 0, 0];
+          for (const item of sets) for (let q = 0; q < 3; q++) total[q] += item.c[q];
+          rows.push(distribute({ sets, total, segCredit, anchored: analysis.anchored,
+            referenceSets: analysis.sets }, groups?.[ex.abbr]));
+          seg += ex.segments.length;
+          set += count;
+        }
+      }
+      i = end;
+    }
+    return rows;
+  }
+
   // cfg: { tara: abbr => kg }
   function forSessions(sessions, groups, cfg) {
     cfg = cfg || {};
     const tot = {}, perGiorno = {}, nonMappati = new Set();
     let credito = 0, ancorato = 0, scritti = 0;
     for (const s of (sessions || [])) {
-      const m0 = marcata(s);
-      for (const ex of (s.exercises || [])) {
-        const r = forExercise(ex, groups, { marcata: m0, tara: cfg.tara ? cfg.tara(ex.abbr) : 0 });
+      const exercises = s.exercises || [];
+      const rows = sessionRows(exercises, groups, cfg.tara);
+      for (const [index, r] of rows.entries()) {
+        const ex = exercises[index];
         credito += r.total[1]; scritti += r.sets.length;
         if (r.anchored) ancorato += r.total[1];
         if (!r.mapped && r.total[2] > 0) nonMappati.add(ex.abbr);
@@ -1680,7 +1833,7 @@ const SFA = (() => {
              confidenza: credito ? ancorato / credito : 0, nonMappati: [...nonMappati] };
   }
 
-  return { analyze, forExercise, forSessions, marcata, E, R, e1, capAt, SCALA_MIN };
+  return { analyze, forExercise, sessionRows, forSessions, marcata, E, R, e1, capAt, SCALA_MIN };
 })();
 
 /* ───────────────────────────────────────────────────────────────────
@@ -1750,7 +1903,7 @@ function contoDettaglioHtml(r, tara) {
   const nome = q => q.reps + (q.w != null ? '@' + q.w : '');
   const righe = r.sets.map(s => {
     const x = s.rir ? s.rir[1] : null;
-    const rif = s.rif != null ? r.sets[s.rif] : null;
+    const rif = s.rif != null ? (r.referenceSets || r.sets)[s.rif] : null;
     // "avvicinamento" quando il set non conta quasi niente (lo stesso limite del segno r)
     const lim = x != null && x < 0.5, lontano = x != null && s.c[1] < 0.15;
     const dist = x == null ? '' : x >= 20 ? 'oltre 20 rip. dal cedimento' : lim ? 'al limite' : '≈ ' + Math.round(x) + ' rip. dal cedimento';
@@ -1802,13 +1955,11 @@ function sfaLineHtml(ex, r, key) {
   return html + `<span class="entry-sfa">${parts.join(' <span style="opacity:.45">·</span> ')} <span class="sfa-u">sfa</span></span>`;
 }
 
-// marcata: la seduta contiene almeno un "!" (vedi SFA.marcata)
-function entryRowHtml(ex, idx, isPR, compact = false, marcata = false) {
+function entryRowHtml(ex, idx, isPR, compact, r) {
   const safeAbbr = escapeHTML(ex.abbr);
   const safeName = State.glossary[ex.abbr] ? escapeHTML(State.glossary[ex.abbr]) : '';
   const show1RM = ex.estimated1RM && ex.peakWeight && ex.estimated1RM > ex.peakWeight;
   const showVol = ex.volume && ex.isMultiWeight;
-  const r = SFA.forExercise(ex, State.muscleGroups, exOptsFor(ex.abbr, marcata));
   const workPattern = patternForWork(ex.segments, r.segCredit);
   const patternLbl = workPattern && PATTERN_LABEL[workPattern];
   const showMeta = !compact && (show1RM || showVol || patternLbl);
@@ -1850,6 +2001,24 @@ function bwRowHtml(weight) {
 /* ───────────────────────────────────────────────────────────────────
    5. File .txt (import/export)
    ─────────────────────────────────────────────────────────────────── */
+// Le bozze incomplete hanno un’intestazione propria, così possono convivere
+// con l’ultima seduta valida della stessa data anche dopo un export/import.
+function notebookText() {
+  const sessions = new Map(State.sessions.map(s => [s.date, s]));
+  const drafts = { ...State.pendingDrafts };
+  if (_activeDate && _logInputDirty) drafts[_activeDate] = document.getElementById('logInput').value;
+  const draftLines = [];
+  for (const [date, text] of Object.entries(drafts).sort(([a], [b]) => a.localeCompare(b))) {
+    const raw = text.trim();
+    if (!raw || raw === sessions.get(date)?.raw) continue;
+    const parsed = isCommittableWorkout(raw);
+    if (parsed.valid && raw !== _durableDraftRawByDate.get(date)?.trim()) sessions.set(date, { date, raw });
+    else draftLines.push('##### BOZZA ' + date + ' = ' + JSON.stringify(text));
+  }
+  const header = draftLines.length ? draftLines.join('\n') + '\n\n' : '';
+  return header + sessionsToTxt([...sessions.values()], State.glossary, State.muscleGroups, State.exOpts);
+}
+
 function sessionsToTxt(sessions, glossary, muscleGroups, exOpts) {
   const glLines = Object.entries(glossary).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>'## '+k+' = '+v);
   const mgLines = Object.entries(muscleGroups||{}).sort((a,b)=>a[0].localeCompare(b[0]))
@@ -1885,7 +2054,18 @@ function txtToSessions(txt) {
   const newGlossary = {};
   const newMuscleGroups = {};
   const newExOpts = {};
+  const drafts = {};
   txt.split('\n').forEach(line => {
+    if (/^#####\s*BOZZA\b/.test(line)) {
+      const match = line.match(/^#####\s*BOZZA (\S+) = (.+)$/);
+      if (!match || !isRealISODate(match[1])) throw new Error('Data bozza non valida: ' + line);
+      if (Object.hasOwn(drafts, match[1])) throw new Error('Bozza duplicata: ' + match[1]);
+      let raw;
+      try { raw = JSON.parse(match[2]); } catch {}
+      if (typeof raw !== 'string' || !raw.trim()) throw new Error('Bozza non valida: ' + match[1]);
+      drafts[match[1]] = raw;
+      return;
+    }
     const op = line.match(/^####\s*([A-Z]{1,6})\s*=\s*(.+)$/);
     if (op) {
       const o = parseExOpts(op[2]);
@@ -1907,11 +2087,12 @@ function txtToSessions(txt) {
   const parseOpts = Object.keys(newExOpts).length ? newExOpts : State.exOpts;
   const newSessions = [];
   const seenDates = new Set();
-  const blocks = txt.split(/\n(?=#\s*\d{4}-\d{2}-\d{2})/);
+  const blocks = txt.split(/\n(?=[ \t]*#(?!#))/);
   for (const block of blocks) {
     const lines = block.trim().split('\n');
-    const dm = lines[0].match(/^#\s*(\d{4}-\d{2}-\d{2})/);
-    if (!dm || !isRealISODate(dm[1])) continue;
+    if (!/^#(?!#)/.test(lines[0])) continue;
+    const dm = lines[0].match(/^#\s*(\d{4}-\d{2}-\d{2})\s*$/);
+    if (!dm || !isRealISODate(dm[1])) throw new Error('Data non valida: ' + lines[0]);
     const date = dm[1];
     if (seenDates.has(date)) throw new Error('Data duplicata: ' + date);
     seenDates.add(date);
@@ -1924,9 +2105,10 @@ function txtToSessions(txt) {
     if (bwLines.length > 1) throw new Error('BW duplicato: ' + date);
     const bwLine = bwLines[0];
     const bodyWeight = bwLine ? bwLine.weight : null;
-    if (exercises.length || bodyWeight) newSessions.push({ date, raw, exercises, bodyWeight, lines:parsedLines });
+    if (!exercises.length && !bodyWeight) throw new Error('Seduta priva di esercizi o BW: ' + date);
+    newSessions.push({ date, raw, exercises, bodyWeight, lines:parsedLines });
   }
-  return { sessions: newSessions.sort((a,b)=>b.date.localeCompare(a.date)), glossary: newGlossary, muscleGroups: newMuscleGroups, exOpts: newExOpts };
+  return { sessions: newSessions.sort((a,b)=>b.date.localeCompare(a.date)), glossary: newGlossary, muscleGroups: newMuscleGroups, exOpts: newExOpts, drafts };
 }
 
 /* ───────────────────────────────────────────────────────────────────
@@ -2120,7 +2302,7 @@ function renderSVGChart(container, pts, color, tooltipUnit) {
 /* ───────────────────────────────────────────────────────────────────
    7. File operations
    ─────────────────────────────────────────────────────────────────── */
-async function importFromText(text, fileName) {
+async function importFromText(text, fileName, fileHandle = null) {
   if (datasetMutationBlocked()) return false;
   let parsed;
   try {
@@ -2130,7 +2312,8 @@ async function importFromText(text, fileName) {
     showToast(e?.message || 'File non valido');
     return false;
   }
-  if (!parsed.sessions.length && !Object.keys(parsed.glossary).length) {
+  if (!parsed.sessions.length && !Object.keys(parsed.glossary).length && !Object.keys(parsed.drafts).length &&
+      !Object.keys(parsed.muscleGroups).length && !Object.keys(parsed.exOpts).length) {
     showToast('Nessuna sessione trovata');
     return false;
   }
@@ -2155,7 +2338,7 @@ async function importFromText(text, fileName) {
       [CONFIG.GLOSSARY]: parsed.glossary,
       [CONFIG.MUSCLE_GROUPS]: parsed.muscleGroups,
       [CONFIG.MUSCLE_GROUPS_V1]: {},
-      [CONFIG.DRAFT]: {},
+      [CONFIG.DRAFT]: parsed.drafts,
       [CONFIG.EX_OPTS]: importedExOpts,
     }));
   } catch (error) {
@@ -2170,18 +2353,20 @@ async function importFromText(text, fileName) {
   }
 
   const concurrent = collectConcurrentEdits(operation);
-  State.fileHandle = null;
+  _notebookVersion++;
+  State.fileHandle = fileHandle;
   State.fileName = fileName;
   State.glossary = { ...parsed.glossary };
   State.exOpts = { ...importedExOpts };
   replaceSessionsInMemory(parsed.sessions);
   State.muscleGroups = { ...parsed.muscleGroups };
-  State.pendingDrafts = {};
+  State.pendingDrafts = { ...parsed.drafts };
   const rilevate = detectExOpts();
   if (rilevate.length) persistExOpts();
   _durableRawByDate.clear();
   parsed.sessions.forEach(session => _durableRawByDate.set(session.date, session.raw.trim()));
   _durableDraftRawByDate.clear();
+  Object.entries(parsed.drafts).forEach(([date, raw]) => _durableDraftRawByDate.set(date, raw));
   _inputBaseRawByDate.clear();
   clearOperationJournal(operation);
   const reconciled = reconcileConcurrentEdits(concurrent);
@@ -2219,10 +2404,7 @@ function handleOpenFile() {
         const file = await h.getFile();
         const text = await file.text();
         // Adotta l'handle solo a import riuscito: mai bindare l'autosave a un file non valido
-        if (await importFromText(text, file.name)) {
-          State.fileHandle = h;
-          renderFileStatus();
-        }
+        await importFromText(text, file.name, h);
       } catch (e) {
         if (e.name !== 'AbortError') {
           console.error('showOpenFilePicker failed', e);
@@ -2259,47 +2441,37 @@ async function handleHiddenFileChange(e) {
   }
 }
 
-async function handleSaveToFs({ silent = false } = {}) {
-  if (_hydrationState !== 'ready' && !(await hydrateApp())) {
-    if (!silent) showToast('Archivio non disponibile');
-    return false;
-  }
-  if (!State.fileHandle) {
-    if ('showSaveFilePicker' in window) {
-      try {
-        State.fileHandle = await window.showSaveFilePicker({
-          suggestedName: State.fileName||'workout_log.txt',
-          types:[{description:'Workout Log',accept:{'text/plain':['.txt']}}]
-        });
-        State.fileName = (await State.fileHandle.getFile()).name;
-        renderFileStatus();
-      } catch(e) { if(e.name!=='AbortError') showToast('Errore salvataggio'); return; }
-    } else { handleDownloadFile(); return; }
-  }
-  try {
-    const w = await State.fileHandle.createWritable();
-    await w.write(sessionsToTxt(State.sessions, State.glossary, State.muscleGroups, State.exOpts));
-    await w.close();
-    // Con l'autosave la scrittura è continua: il toast solo su azione esplicita
-    if (!silent) showToast('Salvato ✓');
-  } catch(e) { showToast('Errore salvataggio'); }
-}
-
-// "Collega/Cambia file": se l'utente annulla il picker, il collegamento
-// precedente non va perso in silenzio.
 async function rebindFile() {
-  const prev = State.fileHandle;
-  State.fileHandle = null;
-  await handleSaveToFs();
-  if (!State.fileHandle) { State.fileHandle = prev; renderFileStatus(); }
+  if (_hydrationState !== 'ready' || datasetMutationBlocked()) {
+    showToast('Attendi il caricamento del quaderno');
+    return;
+  }
+  const version = _notebookVersion;
+  try {
+    const handle = await window.showSaveFilePicker({
+      suggestedName: State.fileName || 'workout_log.txt',
+      types: [{description:'Workout Log',accept:{'text/plain':['.txt']}}],
+    });
+    if (version !== _notebookVersion || _datasetBusy) return;
+    const prev = State.fileHandle, prevName = State.fileName;
+    State.fileHandle = handle;
+    State.fileName = handle.name;
+    renderFileStatus();
+    const saved = await queueFsSave(handle);
+    if (version !== _notebookVersion || State.fileHandle !== handle) return;
+    if (saved) showToast('Salvato ✓');
+    else { State.fileHandle = prev; State.fileName = prevName; renderFileStatus(); }
+  } catch (error) {
+    if (error.name !== 'AbortError') showToast('Errore collegamento file');
+  }
 }
 
 async function handleDownloadFile() {
-  if (_hydrationState !== 'ready' && !(await hydrateApp())) {
-    showToast('Archivio non disponibile: export annullato');
+  if (_hydrationState !== 'ready' || _datasetBusy) {
+    showToast('Attendi il caricamento del quaderno prima di esportare');
     return;
   }
-  const content = sessionsToTxt(State.sessions, State.glossary, State.muscleGroups, State.exOpts);
+  const content = notebookText();
   const fileName = State.fileName||'workout_log.txt';
   const file = new File([content], fileName, {type:'text/plain'});
   if (navigator.canShare && navigator.canShare({files:[file]})) {
@@ -2349,6 +2521,7 @@ async function handleNewFile() {
   if (_inputRevision === operation.revision && concurrent.currentDate === operation.date) {
     concurrent.currentDate = todayStr();
   }
+  _notebookVersion++;
   State.fileHandle = null; State.fileName = null;
   State.exOpts = {};
   replaceSessionsInMemory([]);
@@ -2713,7 +2886,7 @@ function renderHeroStats() {
 
 function computeStreak() {
   if (!State.sessions.length) return 0;
-  const dates = new Set(State.sessions.map(s => s.date));
+  const dates = getSessByDate();
   let streak = 0;
   let d = new Date(); d.setHours(12, 0, 0, 0);
   for (let i = 0; i < 365; i++) {
@@ -2736,8 +2909,11 @@ function computeNeglected() {
   if (!State.sessions.length) return [];
   const today = new Date(); today.setHours(12,0,0,0);
 
+  const cutoff = new Date(today); cutoff.setDate(today.getDate() - NEG_MAX_DAYS);
+  const firstDay = cutoff.getFullYear() + '-' + String(cutoff.getMonth() + 1).padStart(2, '0') + '-' + String(cutoff.getDate()).padStart(2, '0');
   const lastByAbbr = new Map();
   for (const s of State.sessions) {
+    if (s.date < firstDay) break;
     for (const e of s.exercises) {
       if (!lastByAbbr.has(e.abbr)) lastByAbbr.set(e.abbr, s.date);
     }
@@ -2745,7 +2921,7 @@ function computeNeglected() {
 
   const daysSince = (dateStr) => {
     const d = new Date(dateStr + 'T12:00:00');
-    return Math.floor((today - d) / 86400000);
+    return Math.round((today - d) / 86400000);
   };
 
   return [...lastByAbbr.entries()]
@@ -2889,8 +3065,12 @@ function handleQuickAdd(bang = false) {
   const lastComment = cm ? cm[2] : '';
   const parsedLast = parseWorkoutLine(lastBody);
 
-  const segStr = s => (s.count > 1 ? s.count + 'x' : '') + s.reps + (s.weight ? '@' + s.weight : '')
-    + (s.warm ? 'w' : '') + (s.bang || '');
+  const serialize = segments => {
+    const explicit = isInv(abbr) || segments.some(s => s.weight == null);
+    return segments.map(s => (s.count > 1 ? s.count + 'x' : '') + s.reps
+      + (s.weight == null ? '' : (explicit ? 'rip@' : '@') + s.weight)
+      + (s.warm ? 'w' : '') + (s.bang || '')).join(' + ');
+  };
   const newSeg = { count: sets, reps, weight, warm: false, bang: bang ? '!' : null };
 
   if (parsedLast && parsedLast.abbr === abbr) {
@@ -2905,9 +3085,9 @@ function handleQuickAdd(bang = false) {
     } else {
       segs.push(newSeg);
     }
-    lines[lines.length - 1] = abbr + ' ' + segs.map(segStr).join(' + ') + (lastComment ? ' ' + lastComment : '');
+    lines[lines.length - 1] = abbr + ' ' + serialize(segs) + (lastComment ? ' ' + lastComment : '');
   } else {
-    lines.push(abbr + ' ' + segStr(newSeg));
+    lines.push(abbr + ' ' + serialize([newSeg]));
   }
 
   ta.value = lines.join('\n');
@@ -3022,11 +3202,11 @@ function renderPreviewEntries(lines, targetDate, label) {
   }
   html += '<div class="entries">';
   let idx = 0;
-  const marcata = SFA.marcata({ exercises: lines.filter(l => l.type === 'exercise') });
+  const rows = SFA.sessionRows(lines.filter(l => l.type === 'exercise'), State.muscleGroups, taraDi);
   lines.forEach(item => {
     if (item.type === 'exercise') {
       const isPR = item.peakWeight != null && (historicalPRs[item.abbr] == null || item.peakWeight > historicalPRs[item.abbr]);
-      html += entryRowHtml(item, idx, isPR, false, marcata);
+      html += entryRowHtml(item, idx, isPR, false, rows[idx]);
       idx++;
     } else if (item.type === 'comment') {
       html += commentRowHtml(item.text);
@@ -3067,11 +3247,8 @@ async function handleDeleteDay() {
     return;
   }
   const concurrent = collectConcurrentEdits(operation);
-  const committedSessions = normalizeStoredSessions(committed.sessions);
+  applyCommittedDay(targetDate, committed);
   const committedDrafts = normalizeStoredDrafts(committed.drafts);
-  replaceSessionsInMemory(committedSessions);
-  _durableRawByDate.clear();
-  committedSessions.forEach(session => _durableRawByDate.set(session.date, session.raw.trim()));
   _durableDraftRawByDate.clear();
   Object.entries(committedDrafts).forEach(([date, raw]) => _durableDraftRawByDate.set(date, raw));
   clearOperationJournal(operation, targetDate);
@@ -3186,7 +3363,8 @@ function renderHeatmap() {
   const today = new Date(); today.setHours(12, 0, 0, 0);
   const dow = (today.getDay() + 6) % 7;
   const start = new Date(today); start.setDate(today.getDate() - dow - (WEEKS - 1) * 7);
-  const trainingDates = new Set(State.sessions.map(s => s.date));
+  const trainingDates = getSessByDate();
+  let totalCount = 0;
   let lastMonth = -1;
   const weeks = [];
   for (let w = 0; w < WEEKS; w++) {
@@ -3196,6 +3374,7 @@ function renderHeatmap() {
       const dateStr = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
       const isFuture = date > today;
       const hasSession = trainingDates.has(dateStr);
+      if (hasSession && !isFuture) totalCount++;
       // w>0: niente etichetta sulla colonna parziale di sinistra, che
       // altrimenti si sovrappone all'inizio-mese successivo (es. "genfeb").
       if (d === 0 && w > 0 && date.getMonth() !== lastMonth) {
@@ -3206,7 +3385,6 @@ function renderHeatmap() {
     }
     weeks.push({ days, monthLabel });
   }
-  const totalCount = State.sessions.filter(s => weeks.some(w => w.days.some(d => d.dateStr === s.date))).length;
   _hmStats = { count: totalCount, weeks: WEEKS };
   el.innerHTML = `
     <div class="heatmap-block">
@@ -3248,11 +3426,11 @@ function sessionDetailHtml(s) {
   const historicalPRs = prMap.get(s.date) || {};
   let body = '<div class="entries">';
   let idx = 0;
-  const marcata = SFA.marcata(s);
+  const rows = SFA.sessionRows(lines.filter(l => l.type === 'exercise'), State.muscleGroups, taraDi);
   lines.forEach(item => {
     if (item.type === 'exercise') {
       const isPR = item.peakWeight != null && (historicalPRs[item.abbr] == null || item.peakWeight > historicalPRs[item.abbr]);
-      body += entryRowHtml(item, idx, isPR, true, marcata);
+      body += entryRowHtml(item, idx, isPR, true, rows[idx]);
       idx++;
     } else if (item.type === 'comment') {
       body += commentRowHtml(item.text);
@@ -3653,7 +3831,12 @@ function renderSFA() {
   const oggi = new Date(); oggi.setHours(12, 0, 0, 0);
   const c = new Date(oggi); c.setDate(c.getDate() - giorni + 1);
   const cutoff = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0');
-  const sessions = State.sessions.filter(s => s.date >= cutoff && s.date <= todayStr());
+  const today = todayStr();
+  const sessions = [];
+  for (const session of State.sessions) {
+    if (session.date < cutoff) break;
+    if (session.date <= today) sessions.push(session);
+  }
 
   // Normalizzare sulla finestra nominale sottostima quando lo storico è più
   // corto della finestra: 8 settimane di dati divise per 13 darebbero medie
@@ -3697,7 +3880,7 @@ function renderSFA() {
   meta.push('tratteggio = obiettivo/sett');
   if (settimane > 1) meta.push(`media su ${(Math.round(settimane * 10) / 10).toFixed(1).replace('.', ',')} sett`);
   meta.push(`contano ${fmtSfa(r.credito)} set su ${r.scritti}`);
-  meta.push(`<span class="sfa-conf${conf >= 50 ? ' good' : ''}">confidenza ${conf}%</span>`);
+  meta.push(`<span title="Quota del credito stimato in blocchi con almeno un set a cedimento" class="sfa-conf${conf >= 50 ? ' good' : ''}">confidenza ${conf}%</span>`);
 
   const rows = entries.map(({ info, v, sed, picco }) => {
     const col = info.colore;
@@ -3795,7 +3978,7 @@ function renderScheda() {
       </div>`).join('')}
     </details>`).join('')
     + `<details class="help sk-fold"><summary>Quanto spingere, progressione e riscaldamento</summary><div class="help-body">
-      <div><b>Fondamentali</b> (${SCHEDA_FONDAMENTALI.join(', ')}): tutte le serie a 1–2 ripetizioni dal limite, senza <code>!</code>. L’app le conta come serie a 2 dal limite.</div>
+      <div><b>Fondamentali</b> (${SCHEDA_FONDAMENTALI.join(', ')}): tutte le serie a 1–2 ripetizioni dal limite, senza <code>!</code>. Per il set migliore l’app presume 2 ripetizioni di margine se nella seduta compare almeno un cedimento marcato, altrimenti 3.</div>
       <div><b>Tutto il resto</b>: prime serie a 1–2 dal limite, <code>!</code> sull’ultima se arrivi davvero al limite.</div>
       <div><b>Progressione</b>: stesso carico su tutte le serie. Quando tutte arrivano al tetto del range, alla seduta dopo sali: 2,5 kg su bilanciere, EZ e zavorre, il manubrio successivo, 5 kg su pressa, stacco rumeno e macchine.</div>
       <div><b>Riscaldamento</b>: sul primo esercizio 8 ripetizioni al 50% del carico, 4 al 70% e 2 all’85%; sugli altri multiarticolari una serie da 5 al 70%. Non serve scriverli: se li scrivi, contano zero da soli.</div>
@@ -4029,27 +4212,25 @@ function attachGlobalListeners() {
   setupKeyboardHeal();
 }
 
-function normalizeStoredSessions(value) {
+function normalizeStoredSession(session, exOpts = State.exOpts) {
+  if (!session || !isRealISODate(session.date) || typeof session.raw !== 'string') {
+    throw new Error('Sessione locale non valida');
+  }
+  const lines = parseAllLines(session.raw, exOpts);
+  const legacy = lines.some(line => line.type === 'invalid') && Array.isArray(session.exercises);
+  return { ...session, lines, exercises: legacy ? session.exercises : lines.filter(line => line.type === 'exercise'),
+    bodyWeight: session.bodyWeight ?? lines.find(line => line.type === 'bw')?.weight ?? null };
+}
+
+function normalizeStoredSessions(value, exOpts = State.exOpts) {
   if (value == null) return [];
   if (!Array.isArray(value)) throw new Error('Archivio sessioni non valido');
   const seen = new Set();
-  return value.map(session => {
-    if (!session || !isRealISODate(session.date) || typeof session.raw !== 'string') {
-      throw new Error('Sessione locale non valida');
-    }
+  return value.map(item => {
+    const session = normalizeStoredSession(item, exOpts);
     if (seen.has(session.date)) throw new Error('Data locale duplicata: ' + session.date);
     seen.add(session.date);
-    const lines = parseAllLines(session.raw);
-    const exercises = Array.isArray(session.exercises)
-      ? session.exercises
-      : lines.filter(line => line.type === 'exercise');
-    const bw = lines.find(line => line.type === 'bw');
-    return {
-      ...session,
-      exercises,
-      bodyWeight: session.bodyWeight ?? (bw ? bw.weight : null),
-      lines,
-    };
+    return session;
   }).sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -4160,9 +4341,9 @@ function hydrateApp() {
       CONFIG.DRAFT,
       CONFIG.EX_OPTS,
     ]);
-    const sessions = normalizeStoredSessions(values[CONFIG.SESSIONS]);
     const glossary = normalizeObject(values[CONFIG.GLOSSARY], 'Glossario');
     const exOpts = normalizeObject(values[CONFIG.EX_OPTS], 'Opzioni esercizi');
+    const sessions = normalizeStoredSessions(values[CONFIG.SESSIONS], exOpts);
     // Migrazione gruppi v1 → v2: la stringa piatta ("petto") diventa mappa
     // ({petto:1}) solo se la v2 non esiste ancora. Una v2 vuota ({}) è uno
     // stato legittimo (es. dopo "Nuovo quaderno") e NON riapre la v1.
