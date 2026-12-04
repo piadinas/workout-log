@@ -45,7 +45,10 @@ async function exerciseDiary() {
     const end = Date.now() + 15000;
     while (Date.now() < end) {
       const win = frame.contentWindow;
-      if (win?.initApp && win.eval('_hydrationState === "ready"')) return win;
+      if (win?.initApp && win.eval('_hydrationState === "ready"')) {
+        win.todayStr = () => '2026-12-04';
+        return win;
+      }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     throw new Error('editor did not finish hydration');
@@ -98,10 +101,16 @@ async function exerciseDiary() {
   const reopened = await launch();
   check(reopened.eval('State.sessions.length') === 3, 'reopening lost an independent date');
   check(reopened.eval("State.pendingDrafts['2026-02-27']") === 'SQ 3x', 'reopening lost a draft');
+  await app.navigator.serviceWorker.ready;
+  await fetch('/offline', {method:'POST'});
+  const offline = await launch();
+  check(!!offline.navigator.serviceWorker.controller, 'offline shell must be controlled by the worker');
+  check(offline.eval("getSessByDate().get('2026-03-01')?.raw") === visible, 'offline reopening lost the workout');
+
 }
 
 const enabled = Boolean(process.env.LEDGER_TEST_CHROME || process.env.GITHUB_ACTIONS);
-test('Chromium migrates or rolls back a v1 diary atomically, navigates, exports and reopens it', {
+test('Chromium migrates or rolls back a v1 diary, navigates, exports and reopens it offline', {
   skip: enabled ? false : 'Set LEDGER_TEST_CHROME to a Chrome executable, or run on GitHub Actions',
   timeout: 60000,
 }, async t => {
@@ -113,7 +122,11 @@ test('Chromium migrates or rolls back a v1 diary atomically, navigates, exports 
   ]);
   let finish;
   const result = new Promise(resolve => { finish = resolve; });
+  let offline = false;
   const server = createServer(async (req, res) => {
+    if (req.url === '/offline' && req.method === 'POST') {
+      offline = true; res.end(); return;
+    }
     if (req.url === '/result' && req.method === 'POST') {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -125,6 +138,7 @@ test('Chromium migrates or rolls back a v1 diary atomically, navigates, exports 
         ')().then(() => "ok", e => e.stack || String(e)).then(body => fetch("/result", {method:"POST", body}));</script></body>');
       return;
     }
+    if (offline) { res.writeHead(503); res.end(); return; }
     if (!files.has(req.url)) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, {'Content-Type':files.get(req.url)});
     res.end(await readFile(new URL(req.url.slice(1), root)));

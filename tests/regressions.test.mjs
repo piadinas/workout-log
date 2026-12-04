@@ -1418,3 +1418,35 @@ test('browsing a thousand days writes nothing and a normal edit writes only its 
   await ctx.stashCurrentDraft();
   assert.deepEqual(db.writes, [['kv', 'draft_v1']]);
 });
+
+test('reading a saved draft leaves the journal and the database untouched', async () => {
+  const localStorage = memoryLocalStorage();
+  const { ctx, run, field } = diaryFixture({localStorage});
+  let writes = 0;
+  const original = localStorage.setItem.bind(localStorage);
+  localStorage.setItem = (...args) => { writes++; return original(...args); };
+  ctx.unexpectedMutation = () => assert.fail('reading a draft started a database mutation');
+  run(`
+    DB.mutateWorkout = unexpectedMutation;
+    _durableDraftRawByDate.set(_activeDate, 'SQ 3x');
+    State.pendingDrafts[_activeDate] = 'SQ 3x';
+    _logInputDirty = true;
+  `);
+  field('logInput').value = 'SQ 3x';
+  field('logDateInput').value = '2026-02-28';
+  ctx.handleLogDateChange();
+  await flushTasks();
+  assert.equal(writes, 0);
+});
+
+test('legacy annotated dates remain readable and invalid headers fail before replacement', async () => {
+  const { ctx, run } = diaryFixture({console: {error() {}, warn() {}}});
+  const old = 'BP 3x8@60';
+  run("State.sessions = [{date: '2026-02-28', raw:'BP 3x8@60'}]");
+  ctx.rejectWrite = () => assert.fail('invalid import wrote to storage');
+  run('DB.setMany = rejectWrite');
+  const valid = '# 2026-02-28 Sabato\n' + old;
+  assert.equal(ctx.txtToSessions(valid).sessions[0].raw, old);
+  assert.equal(await ctx.importFromText(valid + '\n# 2026-02-30\nSQ 8@65', 'rotto.txt'), false);
+  assert.equal(run('State.sessions[0].raw'), old);
+});

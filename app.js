@@ -46,7 +46,7 @@ const DB = (() => {
         _openPromise = null;
         reject(req.error || new Error('Apertura archivio locale non riuscita'));
       };
-      req.onblocked = () => console.warn('Archivio locale bloccato da un’altra scheda');
+      req.onblocked = () => showToast('Chiudi le altre finestre di Ledger per aggiornare il diario', 8000);
     });
     return _openPromise;
   }
@@ -730,25 +730,34 @@ function getSessByDate() {
 
 // Ogni scrittura cattura destinazione e contenuto PRIMA di qualunque attesa.
 let _fileWriteChain = Promise.resolve();
+let _queuedFileWrite = null;
 let _notebookVersion = 0;
-function queueFsSave(handle = State.fileHandle, content = notebookText()) {
+function queueFsSave(handle = State.fileHandle) {
   if (!handle) return Promise.resolve(false);
+  const content = notebookText();
+  if (_queuedFileWrite?.handle === handle && _queuedFileWrite.version === _notebookVersion) {
+    _queuedFileWrite.content = content;
+    return _queuedFileWrite.done;
+  }
+  const job = { handle, content, version: _notebookVersion };
   const write = async () => {
+    if (_queuedFileWrite === job) _queuedFileWrite = null;
     let stream;
     try {
-      stream = await handle.createWritable();
-      await stream.write(content);
+      stream = await job.handle.createWritable();
+      await stream.write(job.content);
       await stream.close();
       return true;
     } catch (error) {
       try { await stream?.abort(); } catch {}
-      showToast('Copia su file non riuscita · ' + (handle.name || 'file collegato'));
+      showToast('Copia su file non riuscita · ' + (job.handle.name || 'file collegato'));
       return false;
     }
   };
-  const saved = _fileWriteChain.then(write, write);
-  _fileWriteChain = saved;
-  return saved;
+  job.done = _fileWriteChain.then(write, write);
+  _queuedFileWrite = job;
+  _fileWriteChain = job.done;
+  return job.done;
 }
 function getCachedPRs() {
   if (_prCachedVer !== _prCacheVer) {
@@ -844,6 +853,7 @@ async function retryInactiveDate(date) {
     }
     clearRecoveryDraft(date, raw);
     clearAutosaveRetry(date);
+    if (State.fileHandle) queueFsSave();
     if (committed?.merged) {
       showToast(committed.conflicted
         ? 'Modifiche concorrenti conservate in bozza'
@@ -902,6 +912,15 @@ function schedulePreviewAndDraft() {
   _draftTimer   = setTimeout(stashCurrentDraft, 2000);
 }
 
+function editorAlreadyStored(date, raw) {
+  if (_retryDelays.has(date)) return false;
+  const draft = _durableDraftRawByDate.get(date);
+  if (draft !== undefined && raw === draft.trim() && State.pendingDrafts[date]?.trim() === raw) {
+    return !getRecoveryJournal()[date];
+  }
+  return !_logInputDirty && State.pendingDrafts[date] === undefined && raw === (_durableRawByDate.get(date) || '');
+}
+
 // Autosave: la sessione è il report. Ogni testo che produce almeno un
 // esercizio o un BW viene consolidato senza bottoni. Il testo che non parsa
 // (riga a metà, solo commenti) resta bozza e non tocca mai i dati salvati.
@@ -911,8 +930,7 @@ async function autosaveCommit() {
   if (!_activeDate) return false;
   const date = _activeDate;
   const raw = document.getElementById('logInput').value.trim();
-  if (!_logInputDirty && State.pendingDrafts[date] === undefined &&
-      raw === (_durableRawByDate.get(date) || '')) return true;
+  if (editorAlreadyStored(date, raw)) return true;
   const revision = _inputRevisionByDate.get(date);
   const journaled = journalDraft(date, raw);
   if (_datasetBusy) {
@@ -926,7 +944,7 @@ async function autosaveCommit() {
   if (allLines.some(line => line.type === 'invalid') || bwLines.length > 1) return false;
   if (!exercises.length && !bwLine) return false;
 
-  // Prima del caricamento completo non si deve MAI riscrivere sessions_v1:
+  // Prima del caricamento completo non si deve scrivere sul diario:
   // State potrebbe essere vuoto/obsoleto. Il journal sincrono conserva il raw
   // e il commit verrà ritentato appena l'idratazione termina.
   if (_hydrationState !== 'ready') {
@@ -1053,7 +1071,7 @@ async function autosaveCommit() {
     } catch (renderError) {
       console.error('Post-save render failed', renderError);
     }
-    if (State.fileHandle && savedDraftRaw === undefined) queueFsSave();
+    if (State.fileHandle) queueFsSave();
     return true;
   } catch (error) {
     // Lo State ottimistico non è prova di durata: il journal resta presente e
@@ -1082,8 +1100,7 @@ function stashCurrentDraft() {
   const date = _activeDate;
   const raw = document.getElementById('logInput').value;
   const trimmed = raw.trim();
-  if (!_logInputDirty && State.pendingDrafts[date] === undefined &&
-      trimmed === (_durableRawByDate.get(date) || '')) return Promise.resolve(true);
+  if (editorAlreadyStored(date, trimmed)) return Promise.resolve(true);
   journalDraft(date, raw);
   const recoveryEntry = recoveryMetadataForDate(date);
   const durableRaw = _durableRawByDate.get(date);
@@ -2050,7 +2067,7 @@ function isRealISODate(s) {
 }
 
 function txtToSessions(txt) {
-  txt = String(txt || '').replace(/\r\n?/g, '\n');     // file salvati su Windows: senza, le intestazioni restano sporche
+  txt = String(txt || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');     // file salvati su Windows: senza, le intestazioni restano sporche
   const newGlossary = {};
   const newMuscleGroups = {};
   const newExOpts = {};
@@ -2091,7 +2108,7 @@ function txtToSessions(txt) {
   for (const block of blocks) {
     const lines = block.trim().split('\n');
     if (!/^#(?!#)/.test(lines[0])) continue;
-    const dm = lines[0].match(/^#\s*(\d{4}-\d{2}-\d{2})\s*$/);
+    const dm = lines[0].match(/^#\s*(\d{4}-\d{2}-\d{2})(?:\s+.*)?$/);
     if (!dm || !isRealISODate(dm[1])) throw new Error('Data non valida: ' + lines[0]);
     const date = dm[1];
     if (seenDates.has(date)) throw new Error('Data duplicata: ' + date);
@@ -2304,6 +2321,11 @@ function renderSVGChart(container, pts, color, tooltipUnit) {
    ─────────────────────────────────────────────────────────────────── */
 async function importFromText(text, fileName, fileHandle = null) {
   if (datasetMutationBlocked()) return false;
+  if (!(await hydrateApp()) || _hydrationState !== 'ready') {
+    showToast('Archivio non disponibile: import annullato');
+    return false;
+  }
+  if (datasetMutationBlocked()) return false;
   let parsed;
   try {
     parsed = txtToSessions(text);
@@ -2317,11 +2339,6 @@ async function importFromText(text, fileName, fileHandle = null) {
     showToast('Nessuna sessione trovata');
     return false;
   }
-  if (!(await hydrateApp()) || _hydrationState !== 'ready') {
-    showToast('Archivio non disponibile: import annullato');
-    return false;
-  }
-  if (datasetMutationBlocked()) return false;
   if (hasUserData() &&
       !confirm(`Sostituire dati, bozze e ${State.sessions.length} sessioni attuali con "${fileName}" (${parsed.sessions.length} sessioni)?`)) {
     return false;
@@ -2401,6 +2418,7 @@ function handleOpenFile() {
         const [h] = await window.showOpenFilePicker({
           types: [{ description: 'Workout Log', accept: { 'text/plain': ['.txt'] } }],
         });
+        await _fileWriteChain;
         const file = await h.getFile();
         const text = await file.text();
         // Adotta l'handle solo a import riuscito: mai bindare l'autosave a un file non valido
@@ -4217,7 +4235,8 @@ function normalizeStoredSession(session, exOpts = State.exOpts) {
     throw new Error('Sessione locale non valida');
   }
   const lines = parseAllLines(session.raw, exOpts);
-  const legacy = lines.some(line => line.type === 'invalid') && Array.isArray(session.exercises);
+  const legacy = Array.isArray(session.exercises) && session.exercises.length &&
+    (lines.some(line => line.type === 'invalid') || !lines.some(line => line.type === 'exercise'));
   return { ...session, lines, exercises: legacy ? session.exercises : lines.filter(line => line.type === 'exercise'),
     bodyWeight: session.bodyWeight ?? lines.find(line => line.type === 'bw')?.weight ?? null };
 }
