@@ -2504,6 +2504,85 @@ async function handleDownloadFile() {
   showToast('Esportato ✓');
 }
 
+function buildGeminiBrief(maxSessions = 5) {
+  const today = todayStr();
+  const recent = [];
+  let lastBw = null;
+  for (const s of State.sessions) {
+    if (s.date > today) continue;
+    if (!lastBw && s.bodyWeight != null) lastBw = s;
+    if (recent.length < maxSessions && s.exercises?.length) recent.push(s);
+    if (recent.length >= maxSessions && lastBw) break;
+  }
+
+  const sfaSummary = giorni => {
+    const { sessions, settimane } = sfaWindow(giorni, today);
+    if (!sessions.length) return 'nessuna seduta';
+    const r = SFA.forSessions(sessions, State.muscleGroups, { tara: taraDi });
+    const rows = Object.entries(r.tot)
+      .map(([gid, v]) => ({ label: gruppoInfo(gid).label, val: v[1] / settimane }))
+      .sort((a, b) => b.val - a.val)
+      .map(e => `${e.label} ${fmtSfa(e.val)}`);
+    return `${sessions.length} sed. · ${rows.join(', ') || 'nessun muscolo mappato'}`;
+  };
+
+  const lines = [
+    `[Diario Palestra · aggiornamento al ${today}]`,
+    lastBw ? `Ultimo BW: ${lastBw.bodyWeight} kg (${lastBw.date})` : 'Ultimo BW: non registrato',
+    `SFA 7g: ${sfaSummary(7)}`,
+    `SFA 30g/sett: ${sfaSummary(30)}`,
+    '',
+    `Ultime ${recent.length} sedute:`,
+  ];
+  for (const s of recent) {
+    lines.push(`# ${s.date}`);
+    lines.push((s.raw || '').trim());
+  }
+  const draftDate = _activeDate || today;
+  const activeDraft = (State.pendingDrafts[draftDate] || '').trim();
+  if (activeDraft && activeDraft !== _durableRawByDate.get(draftDate)?.trim() &&
+      !recent.some(s => s.date === draftDate && s.raw.trim() === activeDraft)) {
+    lines.push('', `Bozza aperta (${draftDate}):`, activeDraft);
+  }
+  lines.push(
+    '',
+    '---',
+    'Contesto di oggi (compila prima di inviare):',
+    '- Turni / sonno ultime 48h: ',
+    '- Orario seduta / semaforo (🟢/🟡/🔴): ',
+    '- Domanda: '
+  );
+  return lines.join('\n');
+}
+
+async function handleCopyGeminiContext() {
+  if (_hydrationState !== 'ready' || _datasetBusy) {
+    showToast('Attendi il caricamento del quaderno prima di copiare');
+    return;
+  }
+  const text = buildGeminiBrief(5);
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try { await navigator.clipboard.writeText(text); copied = true; }
+    catch { copied = false; }
+  }
+  if (!copied) {
+    let ta;
+    try {
+      ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      copied = document.execCommand('copy');
+    } catch { copied = false; }
+    finally { ta?.remove(); }
+  }
+  showToast(copied ? 'Copiato per Gemini ✓' : 'Copia non riuscita');
+}
+
 async function handleNewFile() {
   if (datasetMutationBlocked()) return;
   if (!(await hydrateApp()) || _hydrationState !== 'ready') {
@@ -3837,6 +3916,22 @@ function handleAddGlossaryEntry() {
    Barre settimanali con zona obiettivo 8–12 e banda di incertezza:
    il segno pieno è la stima, la banda dice quanto ci si può fidare.
    ─────────────────────────────────────────────────────────────────── */
+function sfaWindow(giorni, today) {
+  // Le date del diario sono giorni di calendario. L'aritmetica su ISO evita le differenze di fuso e i cambi d’ora.
+  const giornoMs = 86400000;
+  const oggi = Date.parse(today);
+  const cutoff = new Date(oggi - (giorni - 1) * giornoMs).toISOString().slice(0, 10);
+  const sessions = [];
+  for (const s of State.sessions) {
+    if (s.date < cutoff) break;
+    if (s.date <= today && s.exercises?.length) sessions.push(s);
+  }
+  // Lo storico breve conta solo per il periodo coperto. Una pausa dentro la finestra conta per intero.
+  const prima = State.sessions.at(-1)?.date;
+  const giorniCoperti = prima ? Math.min(giorni, (oggi - Date.parse(prima)) / giornoMs + 1) : giorni;
+  return { sessions, settimane: Math.max(1, giorniCoperti / 7) };
+}
+
 function renderSFA() {
   const el = document.getElementById('muscleVolumeSection');
   if (!el) return;
@@ -3846,26 +3941,7 @@ function renderSFA() {
   const range = existing ? existing.value : '7g';
   const giorni = range === '7g' ? 7 : range === '30g' ? 30 : 90;
 
-  const oggi = new Date(); oggi.setHours(12, 0, 0, 0);
-  const c = new Date(oggi); c.setDate(c.getDate() - giorni + 1);
-  const cutoff = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0');
-  const today = todayStr();
-  const sessions = [];
-  for (const session of State.sessions) {
-    if (session.date < cutoff) break;
-    if (session.date <= today) sessions.push(session);
-  }
-
-  // Normalizzare sulla finestra nominale sottostima quando lo storico è più
-  // corto della finestra: 8 settimane di dati divise per 13 darebbero medie
-  // del 40% troppo basse. Si divide per le settimane effettivamente coperte,
-  // così un'eventuale pausa resta comunque al denominatore.
-  // Il diario è ordinato per data decrescente. Una pausa a inizio finestra conta.
-  const prima = State.sessions.at(-1)?.date;
-  const giorniCoperti = prima
-    ? Math.min(giorni, Math.round((oggi - new Date(prima + 'T12:00:00')) / 86400000) + 1)
-    : giorni;
-  const settimane = Math.max(1, giorniCoperti / 7);
+  const { sessions, settimane } = sfaWindow(giorni, todayStr());
 
   const r = SFA.forSessions(sessions, State.muscleGroups, { tara: taraDi });
   const entries = Object.entries(r.tot)
@@ -3935,41 +4011,41 @@ function renderSFA() {
 }
 
 /* ───────────────────────────────────────────────────────────────────
-   15b. Scheda di allenamento del 21 novembre 2026
-   Fase 1 della scheda Anteriore/Posteriore di Carbon (20/11), un "re" per
-   seduta. Carichi di partenza ricontrollati sul diario al 19/11.
+   15b. Scheda di allenamento — Opzione 1 (4 dicembre 2026)
+   Anteriore/Posteriore con Mazzo da 4 Carte (FNLP): 1 spinta libera per
+   seduta, IPM Re #1 in Anteriore A, CC in Anteriore B, LM neutra in
+   Posteriore B, DIPS e TR opzionali skill nei soli giorni Verdi.
    ─────────────────────────────────────────────────────────────────── */
 // Ogni riga indica sigla, esercizio, serie, ripetizioni, carico, recupero e nota.
 const SCHEDA = [
-  { nome: 'Anteriore A', durata: '48–50 min', righe: [
-    ["BP", "Panca piana", 3, "6–8", "45 kg", "3′", "Pin di sicurezza 2 cm sotto il petto. A 8–8–8 passa a 47,5 kg."],
+  { nome: 'Anteriore A', durata: '42–46 min · Resiliente 🟡/🟢', righe: [
+    ["IPM", "Panca inclinata con manubri", 4, "8–12", "32 kg (16+16)", "2′30″", "Re #1 da fresco (panca 30°). In Verde: prime 3 serie a 1–2 RIR, 4ª !. In Giallo: 2–3 RIR su tutte, senza !. A 12–12–12–12 passa a 36 kg (18+18). Nei soli giorni Verdi, se vuoi allenare la skill DIPS (2×6–8 a 2 RIR dopo LP, senza !), scala IPM a 3 e PDT a 2 serie."],
     ["LP", "Leg press", 3, "10–12", "130–135 kg", "2′30″", "Discesa profonda senza staccare il bacino."],
-    ["DIPS", "Parallele", 3, "6–9", "Corpo libero", "2′30″", "Sotto 6 ripetizioni usa l’assistenza. A 9–9–9 aggiungi 2,5 kg."],
     ["AL", "Alzate laterali al cavo basso", 3, "12–20", "10 kg", "1′30″", "Peso del pacco."],
-    ["PDT", "Pushdown ai cavi", 2, "10–15", "45 kg", "1′30″", "Gomiti fermi ai fianchi."],
-    ["CRZ", "Crunch al cavo o con disco", 2, "10–15", "Da tarare", "1′30″", "Sigla nuova: aggiungila in Nomi con addome. Con CR il numero dopo @ verrebbe letto come ripetizioni."],
+    ["PDT", "Pushdown ai cavi", 3, "10–15", "45 kg", "1′30″", "Gomiti fermi ai fianchi."],
+    ["CRZ", "Crunch al cavo o con disco", 3, "10–15", "Da tarare", "1′30″", "Usa CRZ (addome), non CR: con CR il numero dopo @ verrebbe letto come ripetizioni."],
   ] },
-  { nome: 'Posteriore A', durata: '46–48 min', righe: [
-    ["RDL", "Stacco rumeno", 3, "8–10", "55 kg", "3′", "+5 kg quando chiudi 10–10–10 con tecnica pulita. Se tirano collo o trapezio, torna al carico della volta prima. Fascette oltre 75 kg."],
-    ["LM", "Lat machine avanti", 3, "8–12", "50 kg", "2′30″", "A 12–12–12 passa a 55 kg."],
+  { nome: 'Posteriore A', durata: '46–48 min · Pesante 🟢', righe: [
+    ["RDL", "Stacco rumeno", 3, "8–10", "55–60 kg", "3′", "Solo giorni Verdi, 1–2 RIR senza !. +5 kg quando chiudi 10–10–10 pulito. Fascette oltre 75 kg."],
+    ["LM", "Lat machine avanti", 3, "8–12", "50 kg", "2′30″", "Presa prona larga. A 12–12–12 passa a 55 kg."],
     ["TBR", "Rematore T-bar", 2, "8–12", "32,5 kg", "2′30″", "Gomiti a 45–60° dal busto."],
-    ["PS", "Panca Scott con barra EZ", 3, "8–12", "10 kg di dischi", "1′30″", "Più gli 8 kg della barra. Discesa lenta e completa. A 12–12–12 passa a 12,5 kg."],
+    ["PS", "Panca Scott con barra EZ", 3, "8–12", "10–12,5 kg dischi", "1′30″", "Più gli 8 kg della barra. Discesa lenta e completa."],
     ["BR", "Butterfly reverse", 2, "12–20", "20 kg", "1′30″", "Spalle basse."],
     ["POLP", "Calf a gamba tesa", 3, "10–15", "35 kg", "1′30″", "Fermo di 1,5–2 secondi in basso."],
   ] },
-  { nome: 'Anteriore B', durata: '47–49 min', righe: [
-    ["SQ", "Squat con bilanciere", 3, "6–8", "65 kg", "3′", "Pin di sicurezza. A 8–8–8 passa a 67,5 kg."],
-    ["OHP", "Spinte con manubri su panca 75–80°", 3, "8–12", "24 kg (12+12)", "2′30″", "Schiena appoggiata. A 12–12–12 passa a 28 kg (14+14)."],
-    ["LE", "Leg extension", 2, "10–15", "50 kg", "1′30″", "Fa anche da pausa per spalle e tricipiti prima della panca inclinata."],
-    ["IPM", "Panca inclinata con manubri", 3, "8–12", "32 kg (16+16)", "2′30″", "Panca a 30°. A 12–12–12 passa a 36 kg (18+18)."],
+  { nome: 'Anteriore B', durata: '45–48 min · Pesante 🟢', righe: [
+    ["SQ", "Squat con bilanciere", 3, "6–8", "65 kg", "3′", "Solo giorni Verdi, 1–2 RIR senza ! (mai 3×12!). Pin di sicurezza. A 8–8–8 passa a 67,5 kg."],
+    ["OHP", "Spinte con manubri su panca 75–80°", 3, "8–12", "24 kg (12+12)", "2′30″", "Schiena appoggiata, 1–2 RIR senza !. A 12–12–12 passa a 28 kg (14+14)."],
+    ["LE", "Leg extension", 2, "10–15", "50 kg", "1′30″", "Pausa per l’upper tra OHP e CC."],
+    ["CC", "Croci ai cavi", 3, "10–15", "30–40 kg", "1′30″", "Petto puro in allungamento, zero fatica su spalle e tricipiti già usati in OHP."],
     ["AL", "Alzate laterali al cavo basso", 3, "12–20", "10 kg", "1′30″", "Peso del pacco."],
     ["FP", "French press su inclinata", 2, "8–12", "18 kg totali", "1′30″", "Panca a 30–45°, barra dietro la testa."],
   ] },
-  { nome: 'Posteriore B', durata: '42–45 min', righe: [
-    ["TR", "Trazioni prone", 3, "3–4 / 6–8 / 6–8", "Libere e assistite", "2′30″", "Primo esercizio. Serie 1 libera a una ripetizione dal limite, serie 2 e 3 assistite."],
+  { nome: 'Posteriore B', durata: '42–45 min · Resiliente 🟡/🟢', righe: [
+    ["LM", "Lat machine presa neutra / triangolo", 3, "8–12", "50 kg", "2′30″", "Zero carico lombare. Nei soli giorni Verdi, se vuoi allenare la skill TR, fai prima 2 serie pulite di TR (2 RIR) e poi 2 serie di LM (17 serie totali con questa variante)."],
     ["LC", "Leg curl prono", 3, "10–15", "25–30 kg", "1′45″", "Bacino sul cuscino. Dopo l’ultima serie puoi aggiungere 2–3 parziali."],
     ["HE", "Hyperextension 45°", 2, "10–15", "15 kg di zavorra", "1′30″", "Cuscino sotto le creste iliache, dorso morbido: tira di glutei e femorali."],
-    ["RS", "Rematore seduto", 2, "8–12", "40 kg", "2′30″", ""],
+    ["RS", "Rematore seduto", 2, "8–12", "40 kg", "2′30″", "Schiena scarica."],
     ["BC", "Curl con manubri su inclinata", 2, "8–12", "18–20 kg totali", "1′30″", "Panca a 45–60°, gomiti dietro il busto."],
     ["BR", "Butterfly reverse", 2, "12–20", "20 kg", "1′30″", ""],
     ["POLP", "Calf a gamba tesa", 2, "10–15", "35 kg", "1′30″", "Fermo in basso."],
@@ -3977,15 +4053,15 @@ const SCHEDA = [
 ];
 
 // Fondamentali: si chiudono a 1–2 ripetizioni dal limite, senza "!".
-const SCHEDA_FONDAMENTALI = ['BP', 'SQ', 'RDL', 'OHP', 'DIPS', 'TR'];
+const SCHEDA_FONDAMENTALI = ['SQ', 'RDL', 'OHP', 'BP', 'DIPS', 'TR'];
 
 function renderScheda() {
   const host = document.getElementById('skSedute');
   if (host.childElementCount) return;
-  document.getElementById('skMeta').textContent = '21 novembre – 8 dicembre 2026';
+  document.getElementById('skMeta').textContent = 'Mazzo da 4 Carte (FNLP) · aggiornata 4 dic 2026';
   const totals = SCHEDA.map(s => s.righe.reduce((sum, row) => sum + row[2], 0));
   const serie = totals.reduce((sum, n) => sum + n, 0);
-  host.innerHTML = `<p class="sk-meta">Un giorno sì e uno no, sempre in quest’ordine. Si parte sabato 21 da Anteriore A. Se salti un giorno, riprendi dalla seduta successiva. ${serie} serie in otto giorni. Dal 9 al 13 dicembre pausa.</p>`
+  host.innerHTML = `<p class="sk-meta">Chiudi tutte e 4 le carte prima di aprire un nuovo giro (${serie} serie di base per giro). Gioca le carte Pesanti (SQ, RDL) solo nei giorni Verdi; scegli le Resilienti (Ant A, Post B) nei giorni Gialli. Lascia sempre almeno 48 ore tra SQ e RDL.</p>`
     + SCHEDA.map((s, i) => `<details class="sk-session"${i === 0 ? ' open' : ''}>
       <summary class="sk-head"><strong>${escapeHTML(s.nome)}</strong><span>${totals[i]} serie · ${escapeHTML(s.durata)}</span></summary>
       ${s.righe.map(([sigla, nome, serie, rip, carico, recupero, nota]) => `<div class="sk-ex">
@@ -3995,12 +4071,13 @@ function renderScheda() {
         ${nota ? `<div class="sk-n">${escapeHTML(nota)}</div>` : ''}
       </div>`).join('')}
     </details>`).join('')
-    + `<details class="help sk-fold"><summary>Quanto spingere, progressione e riscaldamento</summary><div class="help-body">
+    + `<details class="help sk-fold"><summary>Semaforo, progressione e riscaldamento</summary><div class="help-body">
       <div><b>Fondamentali</b> (${SCHEDA_FONDAMENTALI.join(', ')}): tutte le serie a 1–2 ripetizioni dal limite, senza <code>!</code>. Per il set migliore l’app presume 2 ripetizioni di margine se nella seduta compare almeno un cedimento marcato, altrimenti 3.</div>
-      <div><b>Tutto il resto</b>: prime serie a 1–2 dal limite, <code>!</code> sull’ultima se arrivi davvero al limite.</div>
+      <div><b>Tutto il resto</b>: prime serie a 1–2 dal limite, <code>!</code> sull’ultima solo nei giorni Verdi. Nei giorni Gialli tieni 2–3 RIR su tutto (zero <code>!</code>) ed evita la trappola SFA.</div>
+      <div><b>Semaforo 🟢 / 🟡 / 🔴</b>: 🟢 giorno libero con almeno 7 h di sonno o mattina pre-notte ben dormita (10:30–12:30, pasto, 5–8′ di riscaldamento e musica). 🟡 giorno libero con 5–6,5 h di sonno o smonto da una notte con almeno 5 h di sonno (seduta 14:30–17:00). Scegli una carta Resiliente a 2–3 RIR, con eventuale Cluster <code>4+20″+4</code>. 🔴 tra due notti, ambulatorio più notte o smonto da doppietta → riposo (valvola: max 25′ solo macchine a 2–3 RIR, zero <code>!</code>).</div>
       <div><b>Progressione</b>: stesso carico su tutte le serie. Quando tutte arrivano al tetto del range, alla seduta dopo sali: 2,5 kg su bilanciere, EZ e zavorre, il manubrio successivo, 5 kg su pressa, stacco rumeno e macchine.</div>
-      <div><b>Riscaldamento</b>: sul primo esercizio 8 ripetizioni al 50% del carico, 4 al 70% e 2 all’85%; sugli altri multiarticolari una serie da 5 al 70%. Non serve scriverli: se li scrivi, contano zero da soli.</div>
-      <div><b>Giornata storta</b>: fai i primi due esercizi della seduta ed esci. Conta come seduta.</div>
+      <div><b>Riscaldamento</b>: sul primo esercizio 8 ripetizioni al 50%, 4 al 70% e 2 all’85% (se 2@85% sale lenta, scala −5/10% il carico); sugli altri multiarticolari una serie da 5 al 70%. Puoi omettere le serie di riscaldamento dal diario.</div>
+      <div><b>Salva-catena</b>: giornata storta? Fai i primi due esercizi della seduta in 22 minuti ed esci. Conta come seduta.</div>
     </div></details>`;
 }
 
@@ -4101,6 +4178,7 @@ function attachGlobalListeners() {
     // Tutto sincrono: il click deve restare un gesture valido per l'input file iOS
     if (fm === 'import') handleOpenFile();
     else if (fm === 'export') handleDownloadFile();
+    else if (fm === 'gemini') handleCopyGeminiContext();
     else if (fm === 'bind') rebindFile();
     else if (fm === 'new') handleNewFile();
   });

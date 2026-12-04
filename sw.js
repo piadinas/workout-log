@@ -1,4 +1,4 @@
-const CACHE = 'ledger-workout-v16-diario';
+const CACHE = 'ledger-workout-v17-scheda';
 const LEGACY_CACHES = new Set([
   'workout-v8-daylight',
   'workout-v7-debug-fixes',
