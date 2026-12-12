@@ -1,10 +1,9 @@
-const CACHE = 'ledger-workout-v17-scheda';
+const CACHE = 'ledger-workout-v19-mineral';
 const LEGACY_CACHES = new Set([
   'workout-v8-daylight',
   'workout-v7-debug-fixes',
   'workout-v7',
 ]);
-const FONT_HOSTS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com']);
 const SCOPE_URL = new URL(self.registration.scope);
 const INDEX_URL = new URL('index.html', SCOPE_URL).href;
 const PRECACHE_URLS = [
@@ -12,6 +11,10 @@ const PRECACHE_URLS = [
   new URL('app.js', SCOPE_URL).href,
   new URL('manifest.json', SCOPE_URL).href,
   new URL('icon.png', SCOPE_URL).href,
+  new URL('icon-192.png', SCOPE_URL).href,
+  new URL('fonts/source-serif-4.woff2', SCOPE_URL).href,
+  new URL('fonts/geist.woff2', SCOPE_URL).href,
+  new URL('fonts/geist-mono.woff2', SCOPE_URL).href,
 ];
 
 function isCanonicalDocument(url) {
@@ -86,8 +89,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  const cacheableOrigin = url.origin === SCOPE_URL.origin || FONT_HOSTS.has(url.hostname);
-  if (!cacheableOrigin) return;
+  if (url.origin !== SCOPE_URL.origin) return;
   event.respondWith((async () => {
     const cached = await matchCached(request);
     if (cached) return cached;

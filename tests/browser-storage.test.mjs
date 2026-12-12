@@ -106,7 +106,74 @@ async function exerciseDiary() {
   const offline = await launch();
   check(!!offline.navigator.serviceWorker.controller, 'offline shell must be controlled by the worker');
   check(offline.eval("getSessByDate().get('2026-03-01')?.raw") === visible, 'offline reopening lost the workout');
+  const manifest = await (await offline.fetch('manifest.json')).json();
+  for (const icon of manifest.icons) {
+    const response = await offline.fetch(icon.src);
+    check(response.ok, 'missing offline icon ' + icon.src);
+    const bitmap = await offline.createImageBitmap(await response.blob());
+    check(bitmap.width + 'x' + bitmap.height === icon.sizes, 'incorrect dimensions for ' + icon.src);
+    bitmap.close();
+  }
 
+  // Use only the temporary offline profile for the workout flows.
+  const doc = offline.document;
+  const get = name => doc.getElementById(name);
+  for (const [id, family] of [['pickDate', 'Source Serif 4'], ['heroStats', 'Geist'], ['logInput', 'Geist Mono']]) {
+    const style = offline.getComputedStyle(get(id));
+    check(style.fontFamily.split(',')[0].replaceAll('"', '') === family, 'incorrect font on ' + id);
+    const loaded = await doc.fonts.load(style.fontWeight + ' ' + style.fontSize + ' "' + family + '"');
+    check(loaded.length && loaded[0].status === 'loaded', 'font unavailable offline: ' + family);
+  }
+  const click = selector => {
+    const node = doc.querySelector(selector);
+    check(node && node.getClientRects().length && !node.disabled, 'unavailable control ' + selector);
+    node.click();
+  };
+  const tab = name => click('[data-tab="' + name + '"]');
+  click('#pickDate');
+  click('#goToday');
+  const field = get('logInput');
+  const initial = field.value;
+  tab('scheda');
+  click('[data-view="3"]');
+  click('[data-prepare="1"]');
+  check(field.value === initial && get('qaAbbr').value === 'LC', 'picking a different row must only prepare it');
+  check(get('planLabel').textContent === 'Post B', 'the selected plan was lost');
+  get('qaWeight').value = '27,5';
+  get('qaReps').value = '12';
+  click('#btnQaAdd');
+  const once = field.value;
+  check(once.includes('LC 12@27.5'), 'comma load was not parsed');
+  click('#btnQaAddBang');
+  check(field.value.includes('LC 2x12@27.5!'), 'repeating a set did not carry over the fields');
+  click('#undoLog');
+  check(field.value === once, 'undo did not restore the previous text');
+  check(get('restTimer').querySelector('.rc-time').textContent, 'recovery clock missing');
+  click('#restTimer');
+  click('#summary');
+  check(get('sheet').open && get('preview').querySelector('.entry'), 'missing session sheet');
+  click('#closeSheet');
+  click('#planPick');
+  click('[data-plan="-1"]');
+  check(get('planLabel').textContent === 'Libera' && field.value === once, 'free mode changed the diary');
+  check(await offline.autosaveCommit(), 'offline workout did not save');
+  tab('storico');
+  click('.arc-row[data-date="2026-02-28"]');
+  click('.arc-detail [data-reuse]');
+  check(get('qaAbbr').value === 'BP' && get('qaWeight').value === '60' && field.value === once, 'recall changed the workout');
+  offline.eval('State.muscleGroups.LC = {femorali: 1}');
+  tab('trend');
+  check(doc.querySelectorAll('.muscle .ribbon').length === 9, 'the SFA band is incomplete');
+  get('sfaRangeSel').value = '30g';
+  get('sfaRangeSel').dispatchEvent(new offline.Event('change',{bubbles:true}));
+  check(get('sfaRangeSel').value === '30g', 'weekly average selection lost');
+  click('[data-group="posteriore"]');
+  click('.contrib');
+  click('.back-group');
+  check(get('sheetTitle').textContent === 'Femorali e glutei', 'SFA detail navigation lost its origin');
+  click('#closeSheet');
+  tab('log');
+  check(field.value === once, 'tab navigation changed the diary');
 }
 
 const enabled = Boolean(process.env.LEDGER_TEST_CHROME || process.env.GITHUB_ACTIONS);
@@ -118,7 +185,8 @@ test('Chromium migrates or rolls back a v1 diary, navigates, exports and reopens
   const root = new URL('../', import.meta.url);
   const files = new Map([
     ['/index.html','text/html'], ['/app.js','text/javascript'], ['/sw.js','text/javascript'],
-    ['/icon.png','image/png'], ['/manifest.json','application/json'],
+    ['/icon.png','image/png'], ['/icon-192.png','image/png'], ['/manifest.json','application/json'],
+    ['/fonts/source-serif-4.woff2','font/woff2'], ['/fonts/geist.woff2','font/woff2'], ['/fonts/geist-mono.woff2','font/woff2'],
   ]);
   let finish;
   const result = new Promise(resolve => { finish = resolve; });

@@ -1302,6 +1302,21 @@ test('historical hints and records only use earlier workouts, including for an e
   assert.match(ctx.renderPreviewEntries(draft, '2026-02-11', ''), /NO_RECORD/);
 });
 
+test('SFA compares the unrounded estimate with each group’s own inclusive limits', () => {
+  const ctx = loadApp();
+  function direction(group, value) {
+    const info = ctx.gruppoInfo(group);
+    return ctx.readout({...info, v:[0, value, 25]}).dir;
+  }
+  assert.equal(direction('petto', 8), 0);
+  assert.equal(direction('petto', 12), 0);
+  assert.equal(direction('petto', 12.01), 1);
+  assert.equal(direction('schiena', 9.99), -1);
+  assert.equal(direction('schiena', 14), 0);
+  assert.equal(direction('bicipiti', 7), 0);
+  assert.equal(direction('posteriore', 7), -1);
+});
+
 test('the 30-day SFA average includes an initial break if the diary already covered it', () => {
   const els = {muscleVolumeSection:{}, sfaRangeSel:{value:'30g'}};
   const ctx = loadApp({document: {getElementById: id => els[id]}});

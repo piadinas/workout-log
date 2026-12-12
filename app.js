@@ -714,6 +714,7 @@ function renderAfterDatasetMutation() {
   renderLogPreview();
   renderNeglected();
   renderFileStatus();
+  if (State.currentTab === 'scheda') renderScheda();
   if (State.currentTab === 'storico') { renderStorico(); if (_nomiOpen) renderGlossario(); }
   if (State.currentTab === 'trend') renderTrend();
 }
@@ -1442,16 +1443,6 @@ function applyExOptsDetection() {
    ─────────────────────────────────────────────────────────────────── */
 const MUSCOLI = ['petto','dorsali','trapezi','delt-ant','delt-lat','delt-post','bicipiti',
                  'tricipiti','quadricipiti','femorali','glutei','polpacci','addome'];
-// Matite colorate sul quaderno: toni scuri e terrosi, leggibili sulla carta.
-const MUSCOLO_COLORE = {
-  petto:'#a0522d', dorsali:'#3e638a', trapezi:'#2e4a66',
-  'delt-ant':'#9a6a10', 'delt-lat':'#7d621f', 'delt-post':'#5e4a1a',
-  bicipiti:'#6d4f92', tricipiti:'#4e3a72',
-  quadricipiti:'#39775a', femorali:'#2c5d46', glutei:'#1f4a37', polpacci:'#54916f',
-  addome:'#a04468'
-};
-const coloreMuscolo = m => MUSCOLO_COLORE[m] || 'var(--ink-2)';
-
 // Vocabolario di MISURA: l'assegnazione resta sui 13 muscoli, ma volume e
 // obiettivi si leggono per gruppo — i tre capi della spalla contano insieme,
 // femorali e glutei insieme (quadricipiti a parte: la barra unica "gambe"
@@ -1469,13 +1460,6 @@ const GRUPPI_SFA = [
   { id:'polpacci',     label:'Polpacci',        membri:['polpacci'],                        obiettivo:[6,10] },
   { id:'addome',       label:'Addome',          membri:['addome'],                          obiettivo:[6,10] },
 ];
-const GRUPPO_COLORE = {
-  petto: MUSCOLO_COLORE.petto, schiena: MUSCOLO_COLORE.dorsali,
-  spalle: MUSCOLO_COLORE['delt-ant'], bicipiti: MUSCOLO_COLORE.bicipiti,
-  tricipiti: MUSCOLO_COLORE.tricipiti, quadricipiti: MUSCOLO_COLORE.quadricipiti,
-  posteriore: MUSCOLO_COLORE.glutei, polpacci: MUSCOLO_COLORE.polpacci,
-  addome: MUSCOLO_COLORE.addome,
-};
 const MEMBRO_GRUPPO = {};
 GRUPPI_SFA.forEach(g => g.membri.forEach(m => { MEMBRO_GRUPPO[m] = g.id; }));
 // Muscoli fuori vocabolario (vecchi "gambe", "braccia"): gruppo singleton,
@@ -1483,8 +1467,8 @@ GRUPPI_SFA.forEach(g => g.membri.forEach(m => { MEMBRO_GRUPPO[m] = g.id; }));
 const gruppoDiMuscolo = m => MEMBRO_GRUPPO[m] || ('x:' + m);
 function gruppoInfo(gid) {
   const g = GRUPPI_SFA.find(x => x.id === gid);
-  if (g) return { label: g.label, obiettivo: g.obiettivo, colore: GRUPPO_COLORE[gid] };
-  return { label: gid.startsWith('x:') ? gid.slice(2) : gid, obiettivo: [8, 12], colore: 'var(--ink-2)' };
+  if (g) return { label: g.label, obiettivo: g.obiettivo };
+  return { label: gid.startsWith('x:') ? gid.slice(2) : gid, obiettivo: [8, 12] };
 }
 
 // Mappature suggerite: 1 = muscolo che limita la serie, 0,5 = contributo significativo.
@@ -1956,23 +1940,23 @@ function sfaLineHtml(ex, r, key) {
   if (key != null) {
     const aperto = State.contoAperto === key;
     const conto = r.segCredit.map(a => a.map(fmtCr).join('<span class="cr-dot">·</span>')).join(' + ');
-    html += `<button class="entry-conto${aperto ? ' open' : ''}" type="button" data-action="conto" data-conto="${escapeHTML(key)}" aria-expanded="${aperto}">${conto} = <b>${fmtSfa(r.total[1])}</b> <span class="sfa-u">di ${r.sets.length} set</span></button>`;
+    html += `<button class="entry-conto${aperto ? ' open' : ''}" type="button" data-action="conto" data-conto="${escapeHTML(key)}" aria-expanded="${aperto}">${conto} = <b>${fmtSfa(r.total[1])}</b> <span class="sfa-u">su ${r.sets.length} serie</span></button>`;
     if (aperto) html += contoDettaglioHtml(r, taraDi(ex.abbr));
   }
   const parts = Object.entries(r.perGroup).sort((a, b) => b[1][1] - a[1][1])
     .map(([gid, v]) => {
       const g = gruppoInfo(gid);
-      return `<span class="sfa-m" style="color:${g.colore}">${escapeHTML(g.label.toLowerCase())}</span> ${fmtSfa(v[1])}`;
+      return `<span class="sfa-m">${escapeHTML(g.label.toLowerCase())}</span> ${fmtSfa(v[1])}`;
     });
   if (!parts.length) {
     return html + (r.total[2] > 0
-      ? `<span class="entry-sfa muted">nessun muscolo assegnato · <button class="sfa-link" type="button" data-action="open-nomi-link">Nomi</button></span>`
+      ? `<span class="entry-sfa muted">Muscoli da assegnare · <button class="sfa-link" type="button" data-action="open-nomi-link">Nomi</button></span>`
       : '');
   }
-  return html + `<span class="entry-sfa">${parts.join(' <span style="opacity:.45">·</span> ')} <span class="sfa-u">sfa</span></span>`;
+  return html + `<span class="entry-sfa">${parts.join(' <span style="opacity:.45">·</span> ')} <span class="sfa-u">SFA</span></span>`;
 }
 
-function entryRowHtml(ex, idx, isPR, compact, r) {
+function entryRowHtml(ex, idx, isPR, compact, r, sourceDate) {
   const safeAbbr = escapeHTML(ex.abbr);
   const safeName = State.glossary[ex.abbr] ? escapeHTML(State.glossary[ex.abbr]) : '';
   const show1RM = ex.estimated1RM && ex.peakWeight && ex.estimated1RM > ex.peakWeight;
@@ -1999,7 +1983,7 @@ function entryRowHtml(ex, idx, isPR, compact, r) {
         ${show1RM ? `<span class="m-1rm">~${ex.estimated1RM} 1RM</span>` : ''}
       </span>` : ''}
     ${ex.comment ? `<span class="entry-comment">${escapeHTML(ex.comment)}</span>` : ''}
-    ${compact ? '' : sfaLineHtml(ex, r, ex.abbr + '#' + idx)}
+    ${compact ? `<button class="reuse" data-reuse="${sourceDate}" data-item="${idx}" aria-label="Prepara l’ultima serie di ${safeAbbr}" title="Prepara l’ultima serie">${glyph('arrow')}</button>` : sfaLineHtml(ex, r, ex.abbr + '#' + idx)}
   </div>`;
 }
 
@@ -2131,189 +2115,48 @@ function txtToSessions(txt) {
 /* ───────────────────────────────────────────────────────────────────
    6. SVG Chart — minimal editorial
    ─────────────────────────────────────────────────────────────────── */
-function colorForAbbr(abbr) {
-  if (abbr === 'BW') return { line: '#56718a', fill: 'rgba(86, 113, 138, 0.08)' };
-  return { line: '#b23b28', fill: 'rgba(178, 59, 40, 0.07)' };
-}
+function colorForAbbr() { return { line: 'var(--accent)' }; }
 
+// Tutto lo storico resta raggiungibile. Il cursore nativo supporta anche i tasti freccia.
 function renderSVGChart(container, pts, color, tooltipUnit) {
-  container.innerHTML = '';
-  if (pts.length < 2) return;
-
-  const W = container.clientWidth || 320;
-  const H = 220;
-  const P = { top: 22, right: 14, bottom: 36, left: 44 };
-  const pw = W - P.left - P.right;
-  const ph = H - P.top - P.bottom;
-
-  const vals = pts.map(p => p.value);
-  const minV = Math.min(...vals);
-  const maxV = Math.max(...vals);
-  // Scala dell'asse separata dai dati: su un plateau (tutti i valori uguali)
-  // senza padding la linea si schiaccia sul bordo inferiore. Si centra.
-  let scaleMin = minV, scaleMax = maxV;
-  if (scaleMax === scaleMin) { const pad = Math.abs(scaleMax * 0.1) || 1; scaleMin -= pad; scaleMax += pad; }
-  const spread = (scaleMax - scaleMin) || 10;
-
-  const xs = i => P.left + (i / (pts.length-1)) * pw;
-  const ys = v => P.top + ph - ((v - scaleMin) / spread) * ph;
-
-  const rawStep = spread / 4;
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
-  const niceTick = [1,2,2.5,5,10].map(f=>f*mag).find(f=>f>=rawStep) || rawStep;
-  const tickMin = Math.floor(scaleMin/niceTick)*niceTick;
-  const yTicks = [];
-  for (let t=tickMin; t<=scaleMax+niceTick*0.01; t+=niceTick) yTicks.push(+t.toFixed(10));
-
-  const maxXLabels = Math.floor(pw / 64);
-  const xStep = Math.max(1, Math.ceil(pts.length / maxXLabels));
-
-  const coords = pts.map((p,i) => [xs(i), ys(p.value)]);
-
-  // Smooth path
-  function smoothPath(pts) {
-    if (pts.length < 2) return '';
-    let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
-    for (let i = 1; i < pts.length; i++) {
-      const p0 = pts[i-1], p1 = pts[i];
-      const cx = (p0[0] + p1[0]) / 2;
-      d += ` Q${p0[0].toFixed(1)},${p0[1].toFixed(1)} ${cx.toFixed(1)},${((p0[1]+p1[1])/2).toFixed(1)}`;
-      d += ` Q${p1[0].toFixed(1)},${p1[1].toFixed(1)} ${p1[0].toFixed(1)},${p1[1].toFixed(1)}`;
-    }
-    return d;
-  }
-  const linePath = coords.map((c,i) => (i===0?'M':'L')+c[0].toFixed(1)+','+c[1].toFixed(1)).join(' ');
-  const areaPath = linePath
-    + ` L${coords[coords.length-1][0].toFixed(1)},${(P.top+ph).toFixed(1)}`
-    + ` L${coords[0][0].toFixed(1)},${(P.top+ph).toFixed(1)} Z`;
-
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.style.cssText = 'width:100%;display:block;overflow:visible';
-
-  // Y gridlines + labels (serif italic)
-  yTicks.forEach(v => {
-    if (v < scaleMin - spread*0.1 || v > scaleMax + spread*0.1) return;
-    const y = ys(v).toFixed(1);
-    const gl = document.createElementNS(NS, 'line');
-    gl.setAttribute('x1', P.left); gl.setAttribute('x2', P.left+pw);
-    gl.setAttribute('y1', y); gl.setAttribute('y2', y);
-    gl.setAttribute('stroke', 'rgba(34, 27, 17, 0.06)');
-    svg.appendChild(gl);
-    const t = document.createElementNS(NS, 'text');
-    t.setAttribute('x', P.left-8); t.setAttribute('y', +y+4);
-    t.setAttribute('text-anchor', 'end');
-    t.setAttribute('font-size', '10.5');
-    t.setAttribute('fill', '#6f6650');
-    t.setAttribute('font-family', 'Geist Mono, monospace');
-    t.setAttribute('font-weight', '400');
-    t.setAttribute('letter-spacing', '0.04em');
-    t.textContent = v%1===0 ? v : v.toFixed(1);
-    svg.appendChild(t);
-  });
-
-  // X labels (mono)
-  pts.forEach((p,i) => {
-    const isLast = i === pts.length - 1, isFirst = i === 0;
-    // L'ultima etichetta è sempre disegnata (anchor 'end'): salta le etichette
-    // regolari che le cadono troppo vicine, evitando la sovrapposizione a destra.
-    if (!isFirst && !isLast && (i % xStep !== 0 || pts.length - 1 - i < xStep)) return;
-    const x = xs(i).toFixed(1);
-    const t = document.createElementNS(NS, 'text');
-    t.setAttribute('x', x); t.setAttribute('y', H-8);
-    t.setAttribute('text-anchor', i===pts.length-1?'end':i===0?'start':'middle');
-    t.setAttribute('font-size', '9.5');
-    t.setAttribute('fill', '#99907a');
-    t.setAttribute('font-family', 'Geist Mono, monospace');
-    t.setAttribute('letter-spacing', '0.06em');
-    t.textContent = fmtDateChart(p.date).toUpperCase();
-    svg.appendChild(t);
-  });
-
-  // Area fill
-  const area = document.createElementNS(NS, 'path');
-  area.setAttribute('d', areaPath);
-  area.setAttribute('fill', color.fill);
-  svg.appendChild(area);
-
-  // Line
-  const line = document.createElementNS(NS, 'path');
-  line.setAttribute('d', linePath);
-  line.setAttribute('fill', 'none');
-  line.setAttribute('stroke', color.line);
-  line.setAttribute('stroke-width', '1.5');
-  line.setAttribute('stroke-linejoin', 'round');
-  line.setAttribute('stroke-linecap', 'round');
-  svg.appendChild(line);
-
-  // Tooltip
-  const tip = document.createElement('div');
-  tip.className = 'chart-tip';
-  tip.style.display = 'none';
-  container.style.position = 'relative';
-  let _tipTimer = null;
-
-  const hideTip = () => { tip.style.display='none'; };
-  const showTipFor = i => {
+  const values = pts.map(p => p.value);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const end = pts.length-1;
+  const width = container.clientWidth || 316;
+  const x = i => 24 + (width-48)*i/end;
+  const y = v => lo === hi ? 47 : 80 - (v-lo)/(hi-lo)*65;
+  const coords = pts.map((p,i) => x(i)+','+y(p.value));
+  const stops = Math.min(end,4);
+  const axis = Array.from({length:stops+1},(_,i) => Math.round(i*end/stops));
+  const dots = pts.length < 24 ? pts.map((p,i) =>
+    `<circle cx="${x(i)}" cy="${y(p.value)}" r="3" fill="var(--base)" stroke-width="1.8"/>`).join('') : '';
+  container.innerHTML = `<svg viewBox="0 0 ${width} 94" preserveAspectRatio="none" stroke="${color.line}" aria-hidden="true">
+    <path d="M24 15H${width-24} M24 47.5H${width-24} M24 80H${width-24}" stroke="var(--line)" stroke-width="1"/>
+    <polyline points="${coords.join(' ')}" stroke-width="2.1" fill="none" vector-effect="non-scaling-stroke"/>
+    ${dots}<circle class="selected-point" fill="${color.line}" r="4.6" />
+  </svg>
+  <div class="chart-axis" aria-hidden="true">${axis.map(i=>`<span style="left:${100*x(i)/width}%">${shortDate(pts[i].date)}</span>`).join('')}</div>
+  <input type="range" min="0" max="${end}" value="${end}" step="1" aria-label="Seduta nel grafico">`;
+  const slider = container.querySelector('input');
+  const labels = container.querySelectorAll('.chart-axis span');
+  const select = i => {
     const p = pts[i];
-    const cx = xs(i);
-    const cy = ys(p.value);
-    tip.textContent = fmtDateChart(p.date).toUpperCase() + ' · ' + p.value + tooltipUnit;
-    tip.style.display = '';
-    const cw = container.clientWidth;
-    const left = Math.max(60, Math.min(cx * (cw/W), cw-60));
-    const top = cy * ((container.clientHeight||H)/H) - 42;
-    tip.style.left = left+'px'; tip.style.top = top+'px';
+    const dot = container.querySelector('.selected-point');
+    dot.setAttribute('cx',x(i));
+    dot.setAttribute('cy',y(p.value));
+    labels.forEach((label,j) => label.classList.toggle('selected',axis[j]===i));
+    slider.setAttribute('aria-valuetext',fmtDateShort(p.date) + ', ' + fmtKg(p.value) + tooltipUnit);
+    byId('trendBig').innerHTML = trendBigHtml(pts,tooltipUnit.trim(),i);
   };
-
-  pts.forEach((p,i) => {
-    const cx = xs(i); const cy = ys(p.value);
-    const dotBg = document.createElementNS(NS, 'circle');
-    dotBg.setAttribute('cx', cx.toFixed(1)); dotBg.setAttribute('cy', cy.toFixed(1));
-    dotBg.setAttribute('r', '5');
-    dotBg.setAttribute('fill', 'var(--paper)');
-    svg.appendChild(dotBg);
-    const dot = document.createElementNS(NS, 'circle');
-    dot.setAttribute('cx', cx.toFixed(1)); dot.setAttribute('cy', cy.toFixed(1));
-    dot.setAttribute('r', '3');
-    dot.setAttribute('fill', color.line);
-    svg.appendChild(dot);
-
-    const hit = document.createElementNS(NS, 'circle');
-    hit.setAttribute('cx', cx.toFixed(1)); hit.setAttribute('cy', cy.toFixed(1));
-    hit.setAttribute('r', '22'); hit.setAttribute('fill', 'transparent');
-    hit.dataset.idx = i;
-    svg.appendChild(hit);
+  slider.addEventListener('input', () => select(+slider.value));
+  slider.addEventListener('click', event => {
+    if (!event.detail) return;
+    const rect = slider.getBoundingClientRect();
+    const i = Math.round(((event.clientX - rect.left) * width/rect.width - 24) / (width-48) * end);
+    slider.value = Math.max(0,Math.min(end,i));
+    select(+slider.value);
   });
-
-  // Highlight max
-  const maxIdx = vals.indexOf(maxV);
-  const maxDot = document.createElementNS(NS, 'circle');
-  maxDot.setAttribute('cx', xs(maxIdx).toFixed(1)); maxDot.setAttribute('cy', ys(maxV).toFixed(1));
-  maxDot.setAttribute('r', '5.5');
-  maxDot.setAttribute('fill', 'none');
-  maxDot.setAttribute('stroke', '#b23b28');
-  maxDot.setAttribute('stroke-width', '1.5');
-  svg.appendChild(maxDot);
-
-  svg.addEventListener('mouseenter', e => { if (e.target.dataset.idx !== undefined) showTipFor(+e.target.dataset.idx); }, true);
-  svg.addEventListener('mouseleave', e => { if (e.target.dataset.idx !== undefined) hideTip(); }, true);
-  svg.addEventListener('touchstart', e => {
-    const idx = e.target.dataset.idx;
-    if (idx === undefined) return;
-    // niente preventDefault: bloccava lo scroll della pagina su tutto il grafico
-    clearTimeout(_tipTimer);
-    showTipFor(+idx);
-  }, {passive:true});
-  svg.addEventListener('touchend', e => {
-    if (e.target.dataset.idx === undefined) return;
-    clearTimeout(_tipTimer);
-    _tipTimer = setTimeout(hideTip, 1800);
-  });
-
-  container.appendChild(svg);
-  container.appendChild(tip);
+  select(end);
 }
 
 /* ───────────────────────────────────────────────────────────────────
@@ -2393,6 +2236,7 @@ async function importFromText(text, fileName, fileHandle = null) {
   _persistErrorShown = false;
   _ncDismissed.clear();
   _arcOpen.clear();
+  resetLogContext();
   State.palette = null;
   State.contoAperto = null;
   stopRestTimer();
@@ -2580,7 +2424,7 @@ async function handleCopyGeminiContext() {
     } catch { copied = false; }
     finally { ta?.remove(); }
   }
-  showToast(copied ? 'Copiato per Gemini ✓' : 'Copia non riuscita');
+  showToast(copied ? 'Copiato negli appunti' : 'Copia non riuscita');
 }
 
 async function handleNewFile() {
@@ -2636,6 +2480,7 @@ async function handleNewFile() {
   _saveState = Object.keys(State.pendingDrafts).length ? 'dirty' : 'saved';
   _ncDismissed.clear();
   _arcOpen.clear();
+  resetLogContext();
   State.palette = null;
   stopRestTimer();
   renderAfterDatasetMutation();
@@ -2768,7 +2613,6 @@ function todayStr() {
     String(d.getDate()).padStart(2, '0');
 }
 const _fmtWeekday = new Intl.DateTimeFormat('it-IT', {weekday: 'long'});
-const _fmtMonthYr = new Intl.DateTimeFormat('it-IT', {month: 'long', year: 'numeric'});
 const _fmtShort = new Intl.DateTimeFormat('it-IT', {weekday:'short',day:'numeric',month:'short',year:'numeric'});
 const _fmtSession = new Intl.DateTimeFormat('it-IT', {weekday:'long',day:'numeric',month:'long'});
 const _fmtChart = new Intl.DateTimeFormat('it-IT', {day:'numeric',month:'short'});
@@ -2789,22 +2633,21 @@ const _reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-mo
 const _fmtClock = new Intl.DateTimeFormat('it-IT', {hour: '2-digit', minute: '2-digit'});
 function renderFileStatus() {
   const sub = document.getElementById('headerSub');
-  const at = _lastSavedAt ? ' · ' + _fmtClock.format(_lastSavedAt) : '';
-  const short = State.fileName ? State.fileName.replace(/\.txt$/, '') : '';
-  const where = short ? '◆ ' + short : 'dispositivo';
-  if (_saveState === 'error') sub.textContent = _journalAvailable && Object.keys(getRecoveryJournal()).length
-    ? '⚠ non salvato · recupero attivo' : '⚠ modifica non protetta';
-  else if (_saveState === 'loading') sub.textContent = Object.keys(getRecoveryJournal()).length
-    ? 'bozza recuperata · carico archivio' : 'pronto · carico archivio';
-  else if (_saveState === 'saving') sub.textContent = where + ' · salvataggio…';
-  else if (_saveState === 'dirty') sub.textContent = where + ' · bozza protetta';
-  else if (short) sub.textContent = where + at;
-  else sub.textContent = _lastSavedAt ? 'salvato' + at
-    : State.sessions.length ? `${State.sessions.length} ${State.sessions.length === 1 ? 'voce' : 'voci'}` : 'nuova bozza';
-  sub.classList.toggle('bound', !!State.fileName && _saveState !== 'error');
-  // Il puntino sul tasto menù segnala il collegamento vivo a un file
+  const error = _saveState === 'error';
+  let label = 'Sul dispositivo';
+  if (error) label = _journalAvailable && Object.keys(getRecoveryJournal()).length ? 'Errore · recupero attivo' : 'Non salvato';
+  else if (_saveState === 'loading') label = 'In apertura';
+  else if (_saveState === 'saving') label = 'Salvataggio…';
+  else if (_saveState === 'dirty') label = 'Bozza';
+  else if (_lastSavedAt) label = 'Salvato ' + _fmtClock.format(_lastSavedAt);
+  sub.textContent = label;
+  sub.classList.toggle('warn',error);
+  sub.classList.toggle('busy',_saveState !== 'saved');
   const trigger = document.getElementById('btnFileMenu');
-  if (trigger) trigger.classList.toggle('bound', !!State.fileHandle);
+  if (trigger) {
+    trigger.classList.toggle('bound', !!State.fileHandle);
+    trigger.classList.toggle('warn',error);
+  }
 }
 
 /* ─── Menù file (backup) ─────────────────────────────────────────
@@ -2820,7 +2663,7 @@ function updateFileMenu() {
   bind.style.display = canFs ? '' : 'none';
   const name = State.fileName ? escapeHTML(State.fileName) : '';
   if (State.fileHandle) {
-    st.innerHTML = '◆ <strong>' + name + '</strong><br>collegato — ogni modifica scrive sul file';
+    st.innerHTML = '<strong>' + name + '</strong><br>collegato — ogni modifica scrive sul file';
     document.getElementById('fmBindTitle').textContent = 'Cambia file collegato';
     document.getElementById('fmBindSub').textContent = 'scegli un’altra destinazione';
   } else {
@@ -2840,9 +2683,9 @@ function toggleFileMenu(open) {
   document.getElementById('btnFileMenu').setAttribute('aria-expanded', String(_fileMenuOpen));
 }
 
-const ZONE_LABEL = { log: 'oggi', scheda: 'scheda', storico: 'archivio', trend: 'andamento' };
 function renderTopbarMark() {
-  document.getElementById('todayMark').textContent = ZONE_LABEL[State.currentTab] || 'oggi';
+  const tabs = document.getElementById('tabContainer');
+  tabs?.style?.setProperty?.('--pos',TABS.indexOf(State.currentTab));
 }
 
 function refreshAllViews() {
@@ -2852,6 +2695,7 @@ function refreshAllViews() {
 }
 
 function handleTabSwitch(tab) {
+  closeSheet();
   clearTimeout(_searchTimer);
   if (_fileMenuOpen) toggleFileMenu(false);
   // Uscendo da "Oggi" consolida subito quanto scritto: mai lasciare
@@ -2868,10 +2712,10 @@ function handleTabSwitch(tab) {
     const el = document.getElementById('tab-'+t);
     el.classList.toggle('hidden', t !== tab);
   });
-  if (tab==='scheda') renderScheda();
+  if (tab==='scheda') {viewedPlan = Math.max(0,activePlan());renderScheda()}
   if (tab==='storico') { renderStorico(); if (_nomiOpen) renderGlossario(); }
   if (tab==='trend') renderTrend();
-  if (tab==='log') renderLogPreview();
+  if (tab==='log') {renderLogPreview();renderHeroStats()}
   // Reset istantaneo: uno smooth-scroll dopo lo swap del contenuto può
   // essere cancellato dal re-layout e lasciare lo scroll a metà.
   document.getElementById('scroller').scrollTop = 0;
@@ -2911,88 +2755,225 @@ function handleAppResume() {
   if (State.currentTab === 'trend') renderTrend();
 }
 
+
+const byId = id => document.getElementById(id);
+const weightFormat = new Intl.NumberFormat('it-IT', {useGrouping:'always', maximumFractionDigits:2});
+const fmtKg = value => weightFormat.format(value);
+const shortDate = date => date.slice(8,10) + '.' + date.slice(5,7);
+const cap = str => str.charAt(0).toUpperCase() + str.slice(1);
+const glyph = name => {
+  const shape = { down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', arrow:'M4 12h16m-7-7 7 7-7 7',
+    check:'m4 12 5 5L20 6', help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4.5 2.6C12 12.4 12 13 12 14M12 17v.1' };
+  return `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${shape[name]}"/></svg>`;
+};
+
+// Una scheda è una traccia facoltativa. Il diario rimane l'unica fonte delle serie.
+const plansByDate = new Map();
+const planStorageKey = 'ledger.plan.current';
+function rememberPlan(date, index) {
+  if (date) plansByDate.set(date,index);
+  else plansByDate.clear();
+  // Solo contesto di lavoro. Nessuna modifica al formato del diario.
+  try {
+    if (!date) sessionStorage.removeItem(planStorageKey);
+    else if (date===todayStr()) sessionStorage.setItem(planStorageKey,JSON.stringify({date,index}));
+  } catch { /* Il diario resta utilizzabile anche senza memoria di sessione. */ }
+}
+function resetLogContext() {
+  rememberPlan(null);
+  undoStack.length = 0;
+  lastTypedAt = 0;
+  viewedPlan = 0;
+  document.querySelectorAll('.qa-fields input').forEach(field => {field.value = ''});
+}
+const activePlan = () => plansByDate.get(_activeDate) ?? -1;
+const planCode = index => ['Ant A','Post A','Ant B','Post B'][index] || 'Libera';
+const planRow = (code, index = activePlan()) => SCHEDA[index]?.righe.find(r => r[0] === code);
+const exerciseName = code => State.glossary[code] || planRow(code)?.[1] ||
+  SCHEDA.flatMap(p => p.righe).find(r => r[0] === code)?.[1] || '';
+const countSets = ex => ex.segments.reduce((count, s) => count + s.count, 0);
+const inputCode = () => (byId('qaAbbr')?.value || '').trim().toUpperCase();
+let viewedPlan = 0;
+let logLines = [];
+let lastEditorText = '';
+let lastEditorDate = null;
+const undoStack = [];
+let lastTypedAt = 0;
+
 function renderHero() {
-  const dateStr = _activeDate || todayStr();
-  const dt = new Date(dateStr+'T12:00:00');
-  const day = _fmtWeekday.format(dt);
-  const num = dt.getDate();
-  const monthYr = _fmtMonthYr.format(dt);
-  document.getElementById('heroDay').textContent = day;
-  document.getElementById('heroNum').textContent = String(num).padStart(2, '0');
-  document.getElementById('heroMonth').textContent = monthYr;
-  document.getElementById('dayNext').disabled = dateStr >= todayStr();
+  const date = _activeDate || todayStr();
+  const dt = new Date(date+'T12:00:00');
+  const label = byId('heroDay');
+  const long = _fmtWeekday.format(dt);
+  label.textContent = cap(window.innerWidth < 364 && long.length > 7 ? _fmtDowShort.format(dt) : long);
+  byId('heroNum').textContent = String(dt.getDate()).padStart(2,'0');
+  byId('heroMonth').textContent = dt.toLocaleDateString('it-IT',{month:'short'});
+  byId('pickDate')?.setAttribute('aria-label','Cambia data, ' + fmtDateShort(date));
+  byId('dayNext').disabled = date >= todayStr();
+  if (byId('restTimer')) byId('restTimer').hidden = date !== todayStr();
+  if (byId('summaryTitle')) byId('summaryTitle').textContent = date === todayStr() ? 'Serie di oggi' : 'Serie del ' + fmtDateChart(date);
+}
+
+function strokes(count, goal) {
+  const n = Math.min(7, Math.max(goal, count));
+  return '<span class="strokes" aria-hidden="true">' + Array.from({length:n}, (_,i) =>
+    i < count ? '<i class="lit"></i>' : '<i></i>').join('') + '</span>';
+}
+
+function sessionCounts(exercises) {
+  const counts = new Map();
+  for (const ex of exercises) {
+    counts.set(ex.abbr, (counts.get(ex.abbr) || 0) + countSets(ex));
+  }
+  return counts;
 }
 
 function renderHeroStats() {
-  const el = document.getElementById('heroStats');
-  const targetDate = _activeDate || todayStr();
-
-  // Hero stats from current draft or saved session
-  const raw = document.getElementById('logInput').value;
-  const allLines = parseAllLines(raw);
-  const exercises = allLines.filter(l => l.type === 'exercise');
-  const savedSession = getSessByDate().get(targetDate);
-
-  let data;
-  if (exercises.length) {
-    data = { exercises, src: 'draft' };
-  } else if (savedSession && savedSession.exercises.length) {
-    data = { exercises: savedSession.exercises, src: 'saved' };
-  }
-
-  if (!data) {
-    // Show streak instead
-    const streak = computeStreak();
-    if (streak > 0) {
-      el.innerHTML = `
-        <div class="hstat">
-          <div class="hstat-val">${streak}<span class="u">${streak === 1 ? 'giorno' : 'giorni'}</span></div>
-          <div class="hstat-lbl">streak attuale</div>
-        </div>
-        <div class="hstat">
-          <div class="hstat-val">${State.sessions.length}</div>
-          <div class="hstat-lbl">sessioni totali</div>
-        </div>
-      `;
-      el.classList.remove('empty');
-    } else {
-      el.classList.add('empty');
-      el.innerHTML = '';
-    }
-    return;
-  }
-
-  el.classList.remove('empty');
-  const totalVol = data.exercises.reduce((a, e) => a + (e.volume || 0), 0);
-  const totalSets = data.exercises.reduce((a, e) =>
-    a + e.segments.reduce((b, s) => b + s.count, 0), 0);
-
-  const ton = fmtTon(totalVol);
-
-  el.innerHTML = `
-    <div class="hstat">
-      <div class="hstat-val">${ton.v}<span class="u">${ton.u}</span></div>
-      <div class="hstat-lbl">volume ${data.src === 'draft' ? 'in corso' : (targetDate === todayStr() ? 'oggi' : 'sessione')}</div>
-    </div>
-    <div class="hstat">
-      <div class="hstat-val">${data.exercises.length}<span class="u">es</span></div>
-      <div class="hstat-lbl">${totalSets} set totali</div>
-    </div>
-  `;
+  const text = byId('logInput').value;
+  const exercises = parseAllLines(text).filter(l => l.type === 'exercise');
+  const counts = sessionCounts(exercises);
+  const total = [...counts.values()].reduce((a,b) => a+b, 0);
+  const volume = exercises.reduce((n, ex) => n + (ex.volume || 0), 0);
+  const stats = byId('heroStats');
+  stats.innerHTML = `<b>${total}</b> serie <i>·</i> <b>${fmtKg(volume)}</b> kg`;
+  stats.setAttribute('aria-label', `${total} serie, ${fmtKg(volume)} kg. Riepilogo`);
+  byId('planLabel').textContent = planCode(activePlan());
+  byId('summaryCount').textContent = counts.size === 1 ? '1 esercizio' : counts.size + ' esercizi';
+  byId('summaryTraces').innerHTML = [...counts].map(([code,n]) => strokes(n,planRow(code)?.[2] || n)).join('');
+  renderEditor(text);
+  updateComposer();
 }
 
-function computeStreak() {
-  if (!State.sessions.length) return 0;
-  const dates = getSessByDate();
-  let streak = 0;
-  let d = new Date(); d.setHours(12, 0, 0, 0);
-  for (let i = 0; i < 365; i++) {
-    const ds = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-    if (dates.has(ds)) streak++;
-    else if (i > 0) break;
-    d.setDate(d.getDate() - 1);
+function formatLine(text, item) {
+  if (!item || item.type === 'invalid') return escapeHTML(text);
+  const start = text.indexOf('//');
+  const body = start < 0 ? text : text.slice(0,start);
+  return escapeHTML(body).replace(/^(\s*)([a-z]+)/i,'$1<b>$2</b>')
+    .replace(/([@×+]|[xX](?=\d))/g,'<em>$1</em>').replace(/(!+)/g,'<strong>$1</strong>') +
+    (start < 0 ? '' : '<span class="comment">'+escapeHTML(text.slice(start))+'</span>');
+}
+
+// A fuoco il testo è sempre quello nativo, anche durante una composizione da tastiera.
+function renderEditor(text) {
+  const mirror = byId('mirror');
+  if (!mirror) return;
+  if (lastEditorDate !== _activeDate || text !== lastEditorText) {
+    undoStack.length = 0;
+    lastEditorText = text;
+    lastEditorDate = _activeDate;
   }
-  return streak;
+  byId('undoLog').disabled = !undoStack.length;
+  logLines = text ? text.split('\n').map(line => ({line, item:parseAllLines(line)[0]})) : [];
+  mirror.innerHTML = logLines.map(({line,item},index) => {
+    const isEx = item?.type === 'exercise';
+    const note = isEx ? (item.volume ? fmtKg(item.volume)+' kg' : countSets(item)+' serie') : '';
+    return `<div class="line${item?.type === 'invalid'?' bad':''}"><span class="ink" aria-hidden="true">${formatLine(line,item)}</span>${note ?
+      `<button class="note" data-recall="${index}" aria-label="Richiama ${escapeHTML(item.abbr)}, ${note}">${note}</button>` : ''}</div>`;
+  }).join('');
+  alignNotes();
+}
+
+function alignNotes() {
+  const mirror = byId('mirror');
+  if (!mirror?.clientWidth) return;
+  mirror.style.transform = 'translateY(-' + byId('logInput').scrollTop + 'px)';
+  const notes = [...mirror.querySelectorAll('.note')];
+  for (const note of notes) note.hidden = false;
+  const conflicts = notes.map(note => {
+    const ink = note.previousElementSibling.getBoundingClientRect();
+    return ink.height > note.offsetHeight || ink.right + 6 > note.getBoundingClientRect().left;
+  });
+  notes.forEach((note,i) => {note.hidden = conflicts[i]});
+}
+
+function rememberEdit(before, typed) {
+  const now = Date.now();
+  if (lastEditorDate !== _activeDate || before !== lastEditorText) undoStack.length = 0;
+  if (!typed || now - lastTypedAt > 750 || !undoStack.length) {
+    undoStack.push({text:before, start:_restStart, code:_restAbbr});
+    if (undoStack.length > 50) undoStack.shift();
+  }
+  lastTypedAt = typed ? now : 0;
+  lastEditorDate = _activeDate;
+  lastEditorText = byId('logInput').value;
+  if (byId('undoLog')) byId('undoLog').disabled = false;
+}
+
+function undoEdit() {
+  const editor = byId('logInput');
+  if (!undoStack.length || editor.value !== lastEditorText || lastEditorDate !== _activeDate || _datasetBusy) return;
+  const old = undoStack.pop();
+  lastTypedAt = 0;
+  lastEditorText = editor.value = old.text;
+  stopRestTimer();
+  if (old.start && Date.now() - old.start < REST_MAX_MS) startRestTimer(old.code, old.start);
+  captureCurrentDraftSync();
+  schedulePreviewAndDraft();
+  renderHeroStats();
+  renderLogPreview();
+  editor.scrollTop = editor.scrollHeight;
+  alignNotes();
+}
+
+function updateComposer() {
+  const code = inputCode();
+  if (!byId('qaName')) return;
+  const row = planRow(code);
+  const n = logLines.reduce((t,line) => t + (line.item?.abbr === code ? countSets(line.item) : 0),0);
+  byId('qaName').textContent = code ? exerciseName(code) || (code === 'BW' ? 'Peso corporeo' : 'Esercizio libero') : 'Scegli esercizio';
+  byId('qaCount').innerHTML = row ? `<b>${n}/${row[2]}</b> · ${row[3]} rip.` : n ? `<b>${n} serie</b>` : '';
+  byId('qaAbbr').classList.toggle('long',code.length > 4);
+  byId('qaWeight').classList.toggle('long',byId('qaWeight').value.length > 4);
+  byId('mirror').querySelectorAll('.line').forEach((el,i) => el.classList.toggle('current', logLines[i]?.item?.abbr === code));
+}
+
+function lastSeries(code) {
+  const today = logLines.findLast(line => line.item?.abbr === code)?.item;
+  if (today) return today.segments.at(-1);
+  const past = State.sessions.find(s => s.date < (_activeDate || todayStr()) && s.exercises.some(e => e.abbr === code));
+  return past?.exercises.findLast(e => e.abbr === code)?.segments.at(-1);
+}
+
+function prepareExercise(code, segment = lastSeries(code)) {
+  const row = planRow(code);
+  byId('qaAbbr').value = code;
+  byId('qaReps').value = segment?.reps ?? row?.[3].split('–')[0] ?? '';
+  byId('qaWeight').value = segment ? segment.weight ?? '' : row?.[4].match(/^[\d.,]+/)?.[0] || '';
+  updateQaHint();
+  updateComposer();
+}
+
+function renderExerciseChoices() {
+  const search = byId('exerciseQuery').value.toLowerCase().trim();
+  const plan = SCHEDA[activePlan()];
+  const codes = new Set([...(plan?.righe || []).map(r => r[0]), ...logLines.map(l => l.item?.abbr),
+    ...State.sessions.flatMap(s => s.exercises.map(ex => ex.abbr)), ...Object.keys(State.glossary),
+    ...SCHEDA.flatMap(p => p.righe.map(r => r[0]))]);
+  const choices = [...codes].filter(k => k && (k+' '+exerciseName(k)).toLowerCase().includes(search));
+  byId('exerciseList').innerHTML = '<button class="choice" data-free>Scrivi una nuova sigla</button>' +
+    choices.map(code => {
+      const prev = lastSeries(code);
+      const note = prev ? prev.reps + (prev.weight ? '@'+prev.weight : ' rip.') : '';
+      return `<button class="choice" data-code="${escapeHTML(code)}"><b>${escapeHTML(code)}</b><span>${escapeHTML(exerciseName(code))}</span><small>${note}</small></button>`;
+    }).join('');
+}
+
+function openSheet(type, title, content = '') {
+  const sheet = byId('sheet');
+  byId('sheetTitle').textContent = title;
+  for (const panel of sheet.querySelectorAll('section')) panel.hidden = panel.id !== type+'Sheet';
+  if (type === 'exercise') {
+    byId('exerciseQuery').value = '';
+    renderExerciseChoices();
+  }
+  if (type === 'recap') { renderLogPreview(); updateQaHint(); }
+  if (type === 'detail') byId('detailSheet').innerHTML = content;
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+
+function closeSheet() {
+  if (byId('sheet')?.open) byId('sheet').close();
 }
 
 /* ───────────────────────────────────────────────────────────────────
@@ -3076,11 +3057,8 @@ function handleNeglectedClick(e) {
 }
 
 function fillQuickAddAbbr(abbr) {
-  const inp = document.getElementById('qaAbbr');
-  inp.value = abbr;
-  inp.dispatchEvent(new Event('input', { bubbles: true }));
-  document.getElementById('qaReps').focus();
-  document.querySelector('.quickadd')?.scrollIntoView({ behavior: _reduceMotion() ? 'auto' : 'smooth', block: 'center' });
+  closeSheet();
+  prepareExercise(abbr);
 }
 
 function handleLogDateChange() {
@@ -3094,12 +3072,20 @@ function handleLogDateChange() {
   }
   autosaveCommit();      // consolida la data che si sta lasciando
   stashCurrentDraft();   // e conserva come bozza ciò che non parsa
-  if (_activeDate !== date) State.contoAperto = null;
+  const changed = _activeDate !== date;
+  if (changed) State.contoAperto = null;
   _activeDate = date;
   const draft = State.pendingDrafts[date];
   const session = getSessByDate().get(date);
   const shownRaw = draft !== undefined ? draft : (session ? session.raw : '');
   document.getElementById('logInput').value = shownRaw;
+  if (changed) {
+    byId('logInput').scrollTop = 0;
+    for (const id of ['qaAbbr','qaReps','qaWeight']) {
+      const field = byId(id);
+      if (field) field.value = '';
+    }
+  }
   _logInputDirty = draft !== undefined;
   if (_hydrationState === 'ready') {
     _inputBaseRawByDate.set(date, _durableDraftRawByDate.has(date)
@@ -3126,17 +3112,17 @@ function handleQuickAdd(bang = false) {
   const reps = Number(repsRaw);
   const weightRaw = document.getElementById('qaWeight').value.trim().replace(',', '.');
   const weight = weightRaw ? Number(weightRaw) : null;
-  if (!/^[A-Z]{1,6}$/.test(abbr)) {
-    showToast('Sigla: 1–6 lettere');
+  if (!/^[A-Z]{1,6}$/.test(abbr) || abbr==='BW') {
+    showToast(abbr==='BW'?'Scrivi il peso nel diario, es. BW 78.5':'Usa una sigla da 1 a 6 lettere');
     document.getElementById('qaAbbr').focus();
     return;
   }
-  if (!Number.isInteger(sets) || sets < 1 || sets > 20 || !Number.isInteger(reps) || reps < 1 || reps > 99) {
+  if (!/^\d{1,2}$/.test(repsRaw) || !Number.isInteger(sets) || sets < 1 || sets > 20 || !Number.isInteger(reps) || reps < 1 || reps > 99) {
     showToast('Set e ripetizioni devono essere positivi');
     document.getElementById('qaReps').focus();
     return;
   }
-  if (weight !== null && (!Number.isFinite(weight) || weight <= 0)) {
+  if (weight !== null && (!/^\d+(?:\.\d+)?$/.test(weightRaw) || !Number.isFinite(weight) || weight <= 0)) {
     showToast('Il peso deve essere maggiore di zero');
     document.getElementById('qaWeight').focus();
     return;
@@ -3149,6 +3135,7 @@ function handleQuickAdd(bang = false) {
     const sess = getSessByDate().get(_activeDate || todayStr());
     if (sess) ta.value = sess.raw;
   }
+  const before = ta.value;
   const lines = ta.value ? ta.value.split('\n') : [];
   // Rimuove righe vuote in coda: un newline finale non deve impedire il merge
   // con l'ultima serie ne' creare un buco prima di un nuovo esercizio.
@@ -3188,11 +3175,14 @@ function handleQuickAdd(bang = false) {
   }
 
   ta.value = lines.join('\n');
+  rememberEdit(before,false);
   captureCurrentDraftSync();
   schedulePreviewAndDraft();
-  document.getElementById('qaReps').value = '';
-  document.getElementById('qaWeight').value = '';
-  document.getElementById('qaReps').focus();
+  renderHeroStats();
+  renderLogPreview();
+  ta.scrollTop = ta.scrollHeight;
+  if (byId('mirror')?.clientWidth) alignNotes();
+  if (document.activeElement?.closest?.('.quickadd')) document.activeElement.blur();
   // Timer di recupero: solo per l'oggi reale — su una data passata non ha senso
   if ((_activeDate || todayStr()) === todayStr()) startRestTimer(abbr);
 }
@@ -3205,12 +3195,10 @@ function handleQuickAdd(bang = false) {
 const REST_MAX_MS = 6 * 60 * 1000;   // oltre 6 minuti non è più riposo
 let _restStart = null, _restAbbr = null, _restTick = null;
 
-function startRestTimer(abbr) {
-  _restStart = Date.now();
+function startRestTimer(abbr, start = Date.now()) {
+  _restStart = start;
   _restAbbr = abbr;
   clearInterval(_restTick);
-  const el = document.getElementById('restTimer');
-  if (el) el.innerHTML = '';   // forza la ricostruzione del chip (nuova sigla)
   _restTick = setInterval(renderRestTimer, 1000);
   renderRestTimer();
 }
@@ -3218,28 +3206,17 @@ function startRestTimer(abbr) {
 function stopRestTimer() {
   clearInterval(_restTick);
   _restTick = null; _restStart = null; _restAbbr = null;
-  const el = document.getElementById('restTimer');
-  if (el) el.innerHTML = '';
+  renderRestTimer();
 }
 
 function renderRestTimer() {
-  const el = document.getElementById('restTimer');
-  if (!el) return;
-  if (!_restStart) { el.innerHTML = ''; return; }
-  const elapsed = Date.now() - _restStart;
-  if (elapsed >= REST_MAX_MS) { stopRestTimer(); return; }
-  const s = Math.floor(elapsed / 1000);
-  const mm = Math.floor(s / 60), ss = String(s % 60).padStart(2, '0');
-  // Ai tick successivi si aggiorna solo il numero: ricostruire il chip
-  // riavvierebbe l'animazione di ingresso a ogni secondo (flicker)
-  const t = el.querySelector('.rc-time');
-  if (t) { t.textContent = mm + ':' + ss; return; }
-  el.innerHTML = `<div class="rest-chip">
-    <svg class="rc-glyph" viewBox="0 0 12 12"><path d="M4 2v8M8 2v8"/></svg>
-    <span>riposo <span class="rc-time">${mm}:${ss}</span></span>
-    <span class="rc-after">dopo ${escapeHTML(_restAbbr)}</span>
-    <button class="rc-skip" type="button" data-action="rest-skip">salta</button>
-  </div>`;
+  const el = byId('restTimer');
+  if (!el?.querySelector) return;
+  const elapsed = _restStart ? Math.max(0,Date.now() - _restStart) : 0;
+  if (elapsed >= REST_MAX_MS) {stopRestTimer();return}
+  const time = Math.floor(elapsed/60000)+':'+String(Math.floor(elapsed/1000)%60).padStart(2,'0');
+  el.querySelector('.rc-time').textContent = _restStart ? time : '';
+  el.setAttribute('aria-label', _restStart ? 'Ferma recupero '+time+(_restAbbr?' dopo '+_restAbbr:'') : 'Avvia cronometro');
 }
 
 function renderLogPreview() {
@@ -3258,9 +3235,12 @@ function renderLogPreview() {
   document.getElementById('btnDeleteDay').classList.toggle('show',
     isEmpty && !!existingSession && _logInputDirty);
 
-  const warnEl = document.getElementById('invalidWarnings');
+  const warnEl = document.getElementById('reviewWarnings');
+  const alert = byId('invalidWarnings');
+  alert.hidden = !(invalidLines.length || bwLines.length>1);
+  alert.textContent = alert.hidden ? '' : 'Controlla la bozza ›';
   if (invalidLines.length || bwLines.length > 1) {
-    warnEl.innerHTML = '<strong>sessione in bozza — correggi prima del salvataggio</strong>'
+    warnEl.innerHTML = '<strong>Correggi queste righe per salvare la seduta</strong>'
       + invalidLines.map(l => `<br><code>${escapeHTML(l.text)}</code>`).join('')
       + (bwLines.length > 1 ? '<br><code>BW può comparire una sola volta</code>' : '');
     warnEl.style.display = '';
@@ -3271,12 +3251,12 @@ function renderLogPreview() {
   let shownExercises = exercises;
   if (!visibleLines.length) {
     // Il report mostra la sessione salvata quando il foglio è vuoto
-    if (existingSession && existingSession.exercises.length) {
+    if (existingSession && existingSession.exercises.length && !_logInputDirty) {
       el.innerHTML = renderPreviewEntries(existingSession.lines || (existingSession.lines = parseAllLines(existingSession.raw)), targetDate, 'sessione salvata');
       shownExercises = existingSession.exercises;
     } else {
       el.innerHTML = `<div class="section-rule"><h3>Sessione</h3></div>
-        <div class="preview-hint">Nessuna voce — aggiungi una serie qui sotto o scrivi nel foglio. Si salva da solo.</div>`;
+        <div class="preview-hint">Aggiungi una serie con + oppure scrivila nel diario.</div>`;
       shownExercises = [];
     }
   } else {
@@ -3398,7 +3378,7 @@ function renderNameCard(exercises) {
   _ncSuggMap = Object.keys(State.muscleGroups[abbr] || {}).length ? null : suggerisciPerNome(abbr);
   _ncSuggOn = !!_ncSuggMap;
   host.innerHTML = `<div class="name-card">
-    <div class="nc-label">come si chiama <strong>${escapeHTML(abbr)}</strong>? Un nome una volta sola — poi riappare da solo.</div>
+    <div class="nc-label">Nome per <strong>${escapeHTML(abbr)}</strong></div>
     <input class="nc-input" id="ncInput" type="text" placeholder="es. Pulldown" autocomplete="off" autocorrect="off" spellcheck="false">
     <div class="nc-chips" id="ncSugg"></div>
     <div class="nc-actions">
@@ -3454,67 +3434,49 @@ function handleNameCardClick(e) {
    10. Heatmap
    ─────────────────────────────────────────────────────────────────── */
 function renderHeatmap() {
-  const el = document.getElementById('heatmapWrap');
-  if (!el) return;
-  const WEEKS = 22;
-  const today = new Date(); today.setHours(12, 0, 0, 0);
-  const dow = (today.getDay() + 6) % 7;
-  const start = new Date(today); start.setDate(today.getDate() - dow - (WEEKS - 1) * 7);
-  const trainingDates = getSessByDate();
-  let totalCount = 0;
-  let lastMonth = -1;
-  const weeks = [];
-  for (let w = 0; w < WEEKS; w++) {
-    let monthLabel = ''; const days = [];
-    for (let d = 0; d < 7; d++) {
-      const date = new Date(start); date.setDate(start.getDate() + w * 7 + d);
-      const dateStr = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
-      const isFuture = date > today;
-      const hasSession = trainingDates.has(dateStr);
-      if (hasSession && !isFuture) totalCount++;
-      // w>0: niente etichetta sulla colonna parziale di sinistra, che
-      // altrimenti si sovrappone all'inizio-mese successivo (es. "genfeb").
-      if (d === 0 && w > 0 && date.getMonth() !== lastMonth) {
-        monthLabel = date.toLocaleDateString('it-IT', { month: 'short' });
-        lastMonth = date.getMonth();
-      }
-      days.push({ dateStr, hasSession, isFuture });
+  const host = byId('heatmapWrap');
+  const weeks = 8;
+  const now = todayStr(), training = getSessByDate();
+  const start = new Date(now+'T12:00:00Z');
+  start.setUTCDate(start.getUTCDate() - (start.getUTCDay()+6)%7 - 7*(weeks-1));
+  let month = '', months = '', count = 0;
+  let cells = [...'LMMGVSD'].map(d => '<span>'+d+'</span>').join('');
+  for (let i=0;i<weeks*7;i++) {
+    const d = new Date(+start + i*86400000);
+    const date = d.toISOString().slice(0,10), session = training.get(date);
+    if (i%7===3 && d.getUTCMonth()!==month) {
+      months += `<span style="left:${Math.floor(i/7)*100/weeks}%">${d.toLocaleDateString('it-IT',{month:'short',timeZone:'UTC'})}</span>`;
+      month = d.getUTCMonth();
     }
-    weeks.push({ days, monthLabel });
+    const trained = session?.exercises?.length && date<=now;
+    const failed = trained && SFA.marcata(session);
+    if (trained) count++;
+    const desc = fmtDateShort(date)+(trained?(failed?', seduta con cedimento':', seduta'):session?', peso corporeo':'');
+    cells += `<button class="cell${trained?' trained':''}${failed?' failed':''}${date===now?' now':''}${date>now?' future':''}"
+      ${session?'data-session="'+date+'"':'disabled'} aria-label="${desc}" title="${desc}"></button>`;
   }
-  _hmStats = { count: totalCount, weeks: WEEKS };
-  el.innerHTML = `
-    <div class="heatmap-block">
-      <div class="heatmap">
-        <div class="heatmap-inner">
-          ${weeks.map(w => `
-            <div class="heatmap-week">
-              <div class="hm-month-lbl">${escapeHTML(w.monthLabel)}</div>
-              ${w.days.map(d => `<div class="hm-cell ${d.isFuture ? 'future' : d.hasSession ? 'active' : ''}" title="${d.dateStr}"></div>`).join('')}
-            </div>
-          `).join('')}
-        </div>
-      </div>
-    </div>
-  `;
+  _hmStats = {count,weeks};
+  host.innerHTML = `<div class="heat"><div class="map"><div class="months">${months}</div><div class="cells">${cells}</div></div>
+    <div class="legend"><span class="on">Seduta</span><span class="current">Oggi</span><span class="flag">Con !</span><span>Riposo</span></div></div>`;
 }
-let _hmStats = { count: 0, weeks: 22 };
-
-/* ───────────────────────────────────────────────────────────────────
-   11. Archivio — anno + heatmap + righe compatte per mese
-   ─────────────────────────────────────────────────────────────────── */
-const _arcOpen = new Set();   // date con dettaglio espanso
-let _nomiOpen = false;        // vista Nomi (glossario) aperta dentro Archivio
+let _hmStats = {count:0, weeks:8};
+const _arcOpen = new Set();
+let _nomiOpen = false;
 
 function renderArcHead() {
-  const el = document.getElementById('arcHead');
+  const el = byId('arcHead');
   if (!el) return;
-  const year = State.sessions.length ? State.sessions[0].date.slice(0, 4) : String(new Date().getFullYear());
-  el.innerHTML = `<div>
-      <div class="arc-year">${escapeHTML(year)}</div>
-      <div class="arc-meta">${_hmStats.count} ${_hmStats.count === 1 ? 'sessione' : 'sessioni'} · ${_hmStats.weeks} settimane</div>
-    </div>
-    <button class="arc-nomi" type="button" data-action="open-nomi">Nomi ›</button>`;
+  const {count,weeks} = _hmStats;
+  el.innerHTML = `<div><h1>Archivio</h1><p>${count} ${count===1?'seduta':'sedute'} in ${weeks} settimane</p></div>
+    <button class="arc-nomi" data-action="open-nomi">Nomi</button>`;
+}
+
+function viewSession(date, group) {
+  const s = getSessByDate().get(date);
+  if (!s) return;
+  const back = group ? `<button class="back-group" data-group="${escapeHTML(group)}">‹ Torna al gruppo</button>` : '';
+  openSheet('detail',cap(fmtDateShort(date)),back+sessionDetailHtml(s)+
+    `<button class="done" data-edit="${date}">Apri nel diario</button>`);
 }
 
 function sessionDetailHtml(s) {
@@ -3527,7 +3489,7 @@ function sessionDetailHtml(s) {
   lines.forEach(item => {
     if (item.type === 'exercise') {
       const isPR = item.peakWeight != null && (historicalPRs[item.abbr] == null || item.peakWeight > historicalPRs[item.abbr]);
-      body += entryRowHtml(item, idx, isPR, true, rows[idx]);
+      body += entryRowHtml(item, idx, isPR, true, rows[idx], s.date);
       idx++;
     } else if (item.type === 'comment') {
       body += commentRowHtml(item.text);
@@ -3547,92 +3509,64 @@ function toggleNomi(open) {
   document.getElementById('scroller').scrollTop = 0;
 }
 
-function renderStorico({ skipStats = false } = {}) {
-  if (_nomiOpen) return;   // è aperta la vista Nomi: nessuna lista da ridisegnare
-  if (!skipStats) { renderHeatmap(); renderArcHead(); }
-  const el = document.getElementById('storicoContent');
-  const qRaw = (document.getElementById('storicoSearch')?.value || '').trim().toUpperCase();
-  const qDigits = qRaw.replace(/[^0-9]/g, '');
-  const filtered = qRaw ? State.sessions.filter(s =>
-    s.exercises.some(e => e.abbr.includes(qRaw)) ||
-    (qDigits.length >= 4 && s.date.replace(/-/g, '').includes(qDigits))
-  ) : State.sessions;
-
-  if (!State.sessions.length) {
-    el.innerHTML = `<div class="empty-state">
-      <div class="es-mark">∅</div>
-      <div class="es-title">Nessuna sessione</div>
-      <div class="es-body">Importa un file .txt dal tasto in alto, o registra il tuo primo allenamento.</div>
-    </div>`;
-    return;
+function renderStorico({skipStats=false}={}) {
+  if (_nomiOpen) return;
+  if (!skipStats) {renderHeatmap(); renderArcHead()}
+  const normalize = value => value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const query = normalize((byId('storicoSearch').value || '').trim());
+  byId('heatmapWrap').hidden = !!query;
+  const result = [];
+  let month = '';
+  for (const s of State.sessions) {
+    const exs = s.exercises;
+    const match = query && (exs.find(e => e.abbr.toLowerCase()===query) ||
+      exs.find(e=>normalize(e.abbr+' '+exerciseName(e.abbr)).includes(query)));
+    const dates = [s.date,s.date.replaceAll('-',''),shortDate(s.date),shortDate(s.date).replace('.','/'),fmtDateShort(s.date),fmtDateSession(s.date)];
+    if (query && !match && !normalize(dates.join(' ')).includes(query) && !(s.bodyWeight && query==='bw')) continue;
+    const ordered = match ? [match,...exs.filter(ex=>ex!==match)] : exs;
+    const preview = ordered.slice(0,2).map(ex=>{
+      const first=ex.segments[0];
+      const snippet=(first.count>1?first.count+'×':'')+first.reps+(first.weight?'@'+fmtKg(first.weight):'');
+      return `<span class="${match===ex?'matched':''}">${escapeHTML(ex.abbr)} ${snippet}${first.bang?'<em>'+first.bang+'</em>':''}${ex.segments.length>1?' …':''}</span>`;
+    }).join(' · ');
+    const rest = ordered.slice(2).map(e=>escapeHTML(e.abbr)).join(' · ');
+    const total = exs.reduce((n,ex)=>n+countSets(ex),0);
+    const open = _arcOpen.has(s.date);
+    const dt = new Date(s.date+'T12:00:00');
+    const key = s.date.slice(0,7);
+    const title = cap(_fmtDowShort.format(dt))+' '+fmtDateChart(s.date);
+    const volume = exs.reduce((n,ex)=>n+ex.volume,0);
+    const heading = month===key ? '' : `<div class="resultName">${cap(_fmtMonthOnly.format(dt))} ${key.slice(0,4)}</div>`;
+    month = key;
+    result.push(heading+`<button class="arc-row${open?' open':''}" data-date="${s.date}" aria-expanded="${open}">
+      <span class="dayinfo"><span class="histTitle">${title} ${volume?'<b>'+fmtKg(volume)+' kg</b>':''}<small>${total?total+' serie':'Peso'}</small></span>
+      <span class="firstEx">${preview || (s.bodyWeight?'BW '+fmtKg(s.bodyWeight)+' kg':'')}</span>
+      ${rest?'<span class="moreEx">'+rest+'</span>':''}</span>${glyph('right')}</button>`+
+      (open?`<div class="arc-detail">${sessionDetailHtml(s)}<div class="arc-detail-actions">
+        <button class="session-edit" data-action="edit" data-date="${s.date}">Modifica</button></div></div>`:''));
   }
-  if (!filtered.length) {
-    el.innerHTML = `<div class="empty-state">
-      <div class="es-mark">—</div>
-      <div class="es-title">Nessun risultato</div>
-      <div class="es-body">Nessuna sessione corrisponde alla ricerca.</div>
-    </div>`;
-    return;
-  }
-
-  const nowYear = String(new Date().getFullYear());
-  let lastMonthKey = '';
-  let html = '';
-  for (const s of filtered) {
-    const monthKey = s.date.slice(0, 7);
-    if (monthKey !== lastMonthKey) {
-      lastMonthKey = monthKey;
-      const mdt = new Date(s.date + 'T12:00:00');
-      let lbl = isNaN(mdt) ? monthKey : _fmtMonthOnly.format(mdt);
-      if (s.date.slice(0, 4) !== nowYear) lbl += ' ' + s.date.slice(0, 4);
-      html += `<div class="arc-month">${escapeHTML(lbl)}</div>`;
-    }
-    const dt = new Date(s.date + 'T12:00:00');
-    const dow = isNaN(dt) ? '' : _fmtDowShort.format(dt);
-    const abbrs = [...new Set(s.exercises.map(e => e.abbr))];
-    const chips = abbrs.slice(0, 4).map(a => `<span class="arc-chip">${escapeHTML(a)}</span>`).join('')
-      + (abbrs.length > 4 ? `<span class="arc-chip more">+${abbrs.length - 4}</span>` : '')
-      + (!abbrs.length && s.bodyWeight ? '<span class="arc-chip">BW</span>' : '');
-    const vol = s.exercises.reduce((a, e) => a + (e.volume || 0), 0);
-    const ton = fmtTon(vol);
-    const isOpen = _arcOpen.has(s.date);
-    html += `<button class="arc-row${isOpen ? ' open' : ''}" type="button" data-date="${s.date}" aria-expanded="${isOpen}">
-      <span class="arc-daywrap"><span class="arc-day">${s.date.slice(8, 10)}</span><span class="arc-dow">${escapeHTML(dow)}</span></span>
-      <span class="arc-chips">${chips}</span>
-      <span class="arc-right"><span class="arc-vol">${vol ? ton.v : '—'}${vol ? `<span class="u">${ton.u}</span>` : ''}</span>
-        <div class="arc-sub">${s.exercises.length} ${s.exercises.length === 1 ? 'esercizio' : 'esercizi'}</div></span>
-      <span class="arc-chev">›</span>
-    </button>`;
-    if (isOpen) {
-      html += `<div class="arc-detail">${sessionDetailHtml(s)}
-        <div class="arc-detail-actions"><button class="session-edit" data-action="edit" data-date="${s.date}" type="button">Modifica</button></div>
-      </div>`;
-    }
-  }
-  el.innerHTML = html;
+  byId('storicoContent').innerHTML = result.join('') ||
+    `<p class="empty-state">${query?'Nessuna seduta trovata.':'Le sedute che registri in Oggi compaiono qui. Puoi anche importare un diario .txt dalla cartellina.'}</p>`;
 }
 
 /* ───────────────────────────────────────────────────────────────────
    12. Andamento — un esercizio, un numero grande, un grafico
    ─────────────────────────────────────────────────────────────────── */
-const METRIC_LABEL = { peak: 'picco', volume: 'volume', e1rm: '1rm stimato' };
 
 // Numero grande + delta sugli ultimi 3 mesi (o dall'inizio se non bastano)
-function trendBigHtml(pts, unit, metricLbl) {
-  const last = pts[pts.length - 1];
-  const c = new Date(); c.setMonth(c.getMonth() - 3);
-  const cutoffISO = c.getFullYear() + '-' + String(c.getMonth() + 1).padStart(2, '0') + '-' + String(c.getDate()).padStart(2, '0');
-  let base = pts.find(p => p.date >= cutoffISO);
-  let span = 'ultimi 3 mesi';
-  if (!base || base === last) { base = pts[0]; span = 'dall’inizio'; }
-  const delta = +(last.value - base.value).toFixed(1);
-  const cls = delta > 0 ? 'up' : delta < 0 ? 'dn' : '';
-  const deltaHtml = pts.length >= 2 && base !== last && delta !== 0
-    ? `<div class="tb-delta ${cls}"><span class="d-val">${delta > 0 ? '+' : ''}${delta} ${unit}</span> · ${span}</div>` : '';
-  return `<div class="trend-big">
-    <div class="tb-val">${last.value}<span class="u">${unit}${metricLbl ? ' ' + metricLbl : ''}</span></div>
-    ${deltaHtml}
-  </div>`;
+function trendBigHtml(pts, unit, index = pts.length-1) {
+  const point = pts[index];
+  const cutoff = new Date(point.date+'T12:00:00Z');
+  cutoff.setUTCMonth(cutoff.getUTCMonth()-3);
+  const from = cutoff.toISOString().slice(0,10);
+  let base = pts.find(p => p.date >= from);
+  if (!base || base.date >= point.date) base = pts[0];
+  const delta = +(point.value - base.value).toFixed(2);
+  const dates = base === point ? fmtDateShort(point.date) : shortDate(base.date)+' – '+shortDate(point.date);
+  return `<span class="trend-big">
+    <span class="tb-val">${fmtKg(point.value)}<span class="u">${unit}</span>${glyph('down')}</span>
+    <span class="tb-delta">${base !== point ? (delta > 0 ? '+' : '')+fmtKg(delta)+' '+unit : ''}<small>${dates}</small></span>
+  </span>`;
 }
 
 function renderTrend({ chartOnly = false } = {}) {
@@ -3646,21 +3580,28 @@ function renderTrend({ chartOnly = false } = {}) {
   const prev = sel.value;
   if (!chartOnly) {
     // Le option portano anche il nome esteso: "BP · Panca piana"
-    const sig = allAbbrs.map(a => a + '=' + (State.glossary[a] || '')).join('|');
+    const sig = allAbbrs.map(a => a + '=' + exerciseName(a)).join('|');
     if (sel.dataset.sig !== sig) {
       sel.innerHTML = allAbbrs.length ? allAbbrs.map(a => {
-        const name = a === 'BW' ? 'peso corporeo' : State.glossary[a];
+        const name = a === 'BW' ? 'Peso corporeo' : exerciseName(a);
         return `<option value="${escapeHTML(a)}">${escapeHTML(a)}${name ? ' · ' + escapeHTML(name) : ''}</option>`;
       }).join('') : '<option>—</option>';
       sel.dataset.sig = sig;
       // prev può non esistere più (es. dopo import): un value senza match
       // lascerebbe la select vuota con selectedIndex -1. Di default si parte
       // da un esercizio vero, non da BW.
-      sel.value = allAbbrs.includes(prev) ? prev : (allAbbrs.find(a => a !== 'BW') || allAbbrs[0]);
+      const recent = State.sessions.find(s=>s.exercises.length)?.exercises[0].abbr;
+      sel.value = allAbbrs.includes(prev) ? prev : (recent || allAbbrs[0] || '');
     }
   }
 
   const abbr = sel.value;
+  const codeLabel = !chartOnly && byId('trendCode');
+  if (codeLabel) {
+    codeLabel.textContent = allAbbrs.length ? abbr : '';
+    byId('trendName').textContent = allAbbrs.length ? (abbr==='BW'?'Peso corporeo':exerciseName(abbr)||'Esercizio libero') : 'Andamento';
+    sel.disabled = !allAbbrs.length;
+  }
   const empty = document.getElementById('trendEmpty');
   const chartWrap = document.getElementById('chartWrap');
   const bigEl = document.getElementById('trendBig');
@@ -3678,6 +3619,7 @@ function renderTrend({ chartOnly = false } = {}) {
   };
 
   if (!allAbbrs.length) {
+    seg.style.display = 'none';
     empty.innerHTML = `<div class="empty-state">
       <div class="es-mark">∅</div>
       <div class="es-title">Nessun dato</div>
@@ -3694,12 +3636,12 @@ function renderTrend({ chartOnly = false } = {}) {
     seg.style.display = 'none';
     banner.style.display = 'none';
     const pts = State.sessions.filter(s => s.bodyWeight).map(s => ({ date: s.date, value: s.bodyWeight })).sort((a, b) => a.date.localeCompare(b.date));
-    bigEl.innerHTML = pts.length ? trendBigHtml(pts, 'kg', '') : '';
+    bigEl.innerHTML = pts.length ? trendBigHtml(pts, 'kg') : '';
     if (pts.length < 2) {
       empty.innerHTML = `<div class="empty-state">
         <div class="es-mark">·</div>
-        <div class="es-title">${pts.length === 1 ? 'Serve almeno una seconda rilevazione' : 'Nessun dato BW'}</div>
-        <div class="es-body">${pts.length === 1 ? 'per mostrare il grafico BW.' : 'Aggiungi <code>BW 78.5</code> al log.'}</div>
+        <div class="es-title">${pts.length === 1 ? 'Prima rilevazione' : 'Nessun dato BW'}</div>
+        <div class="es-body">${pts.length === 1 ? 'Il grafico comparirà alla prossima pesata.' : 'Scrivi <code>BW 78.5</code> nel diario.'}</div>
       </div>`;
       chartWrap.style.display = 'none';
       showGrid([]);
@@ -3737,8 +3679,8 @@ function renderTrend({ chartOnly = false } = {}) {
   for (let i = pts.length - 1; i >= 1; i--) { if (pts[i].value === pts[i - 1].value) sc++; else break; }
   const last3 = pts.slice(-3);
   const volTrendDown = last3.length === 3 && last3[2].value < last3[0].value;
-  if (sc >= 2) { banner.textContent = '◇ Valore identico per ' + (sc + 1) + ' sessioni consecutive — stagnazione.'; banner.style.display = ''; }
-  else if (volTrendDown && metric === 'volume') { banner.textContent = '◇ Volume in calo nelle ultime 3 sessioni.'; banner.style.display = ''; }
+  if (sc >= 2) { banner.textContent = 'Stesso valore per ' + (sc + 1) + ' sedute consecutive.'; banner.style.display = ''; }
+  else if (volTrendDown && metric === 'volume') { banner.textContent = 'Volume inferiore a due sedute fa.'; banner.style.display = ''; }
   else banner.style.display = 'none';
 
   const allEx = State.sessions.map(s => aggregateSessionExercise(s, abbr)).filter(Boolean);
@@ -3753,28 +3695,29 @@ function renderTrend({ chartOnly = false } = {}) {
     freq = (exDates.length / Math.max(1, spanDays / 7)).toFixed(1);
   }
 
-  const unit = metric === 'volume' ? 'kg·r' : 'kg';
-  bigEl.innerHTML = pts.length ? trendBigHtml(pts, unit, METRIC_LABEL[metric]) : '';
+  const unit = metric === 'volume' ? 'kg·rip.' : 'kg';
+  bigEl.innerHTML = pts.length ? trendBigHtml(pts, unit)
+    : allEx.length+` ${allEx.length===1?'seduta':'sedute'} ${glyph('down')}`;
 
   const tonTot = fmtTon(totVol);
   showGrid([
-    ...(maxE1RM > 0 ? [{ label: '1rm stimato', val: '~' + maxE1RM, u: 'kg' }] : []),
+    ...(maxE1RM > 0 ? [{ label: '1RM stimato', val: fmtKg(maxE1RM), u: 'kg' }] : []),
     { label: 'sessioni', val: allEx.length, u: '' },
-    ...(totVol > 0 ? [{ label: 'volume tot', val: tonTot.v, u: tonTot.u }] : []),
-    ...(freq ? [{ label: 'frequenza', val: freq, u: '/sett' }] : []),
+    ...(totVol > 0 ? [{ label: 'volume totale', val: tonTot.v.replace('.',','), u: tonTot.u }] : []),
+    ...(freq ? [{ label: 'frequenza', val: freq.replace('.',','), u: '/sett.' }] : []),
   ]);
 
   if (pts.length < 2) {
     const noWeight = pts.length === 0 && allEx.length > 0;
     empty.innerHTML = `<div class="empty-state">
       <div class="es-mark">·</div>
-      <div class="es-title">${pts.length === 1 ? 'Serve almeno una seconda sessione' : noWeight ? 'Nessun peso registrato' : 'Nessuna sessione'}</div>
-      <div class="es-body">${pts.length === 1 ? 'per mostrare il grafico.' : noWeight ? `Le sessioni di ${escapeHTML(abbr)} non hanno <code>@peso</code>: nessuna metrica da tracciare.` : 'con questo esercizio.'}</div>
+      <div class="es-title">${pts.length === 1 ? 'Una seduta registrata' : noWeight ? 'Nessun peso registrato' : 'Nessuna sessione'}</div>
+      <div class="es-body">${pts.length === 1 ? 'Il grafico comparirà alla prossima seduta.' : noWeight ? `Per visualizzare il grafico di ${escapeHTML(abbr)}, indica il carico dopo <code>@</code>.` : 'con questo esercizio.'}</div>
     </div>`;
     chartWrap.style.display = 'none'; return;
   }
   empty.innerHTML = ''; chartWrap.style.display = '';
-  const tooltipUnit = metric === 'volume' ? ' kg·r' : ' kg';
+  const tooltipUnit = ' ' + unit;
   renderSVGChart(chartWrap, pts, colorForAbbr(abbr), tooltipUnit);
 }
 
@@ -3782,13 +3725,9 @@ function renderTrend({ chartOnly = false } = {}) {
    13. Glossario
    ─────────────────────────────────────────────────────────────────── */
 function chipHtml(abbr, m, peso, assegnato) {
-  const c = coloreMuscolo(m);
   const cls = 'mchip' + (assegnato ? (peso === 1 ? ' full' : ' half') : '');
-  // '1f' = ~12% alpha in hex: lavaggio leggero del colore matita sul chip pieno
-  const style = assegnato
-    ? ` style="border-color:${c};color:${c}${peso === 1 ? `;background:${c}1f` : ''}"` : '';
   const label = escapeHTML(m) + (assegnato && peso !== 1 ? ' <span class="mchip-w">' + escapeHTML(fmtPeso(peso)) + '</span>' : '');
-  return `<button class="${cls}" type="button" data-act="cycle" data-abbr="${escapeHTML(abbr)}" data-m="${escapeHTML(m)}"${style}>${label}</button>`;
+  return `<button class="${cls}" type="button" data-act="cycle" data-abbr="${escapeHTML(abbr)}" data-m="${escapeHTML(m)}">${label}</button>`;
 }
 
 function renderGlossario() {
@@ -3800,7 +3739,7 @@ function renderGlossario() {
     el.innerHTML = `<div class="empty-state" style="padding:32px 20px">
       <div class="es-mark">∅</div>
       <div class="es-title">Nessuna abbreviazione</div>
-      <div class="es-body">Appaiono automaticamente quando registri allenamenti, o aggiungile qui sotto.</div>
+      <div class="es-body">Qui troverai le sigle del diario. Puoi aggiungerle anche a mano.</div>
     </div>`;
     return;
   }
@@ -3893,7 +3832,7 @@ function updateQaHint() {
   if (!prev) { hintEl.style.display = 'none'; return; }
   const ex = aggregateSessionExercise(prev, abbr);
   const segs = ex.segments.map(sg => sg.count + '×' + sg.reps + (sg.weight ? '@' + sg.weight : '')).join(' + ');
-  hintEl.innerHTML = `<span class="qh-date">${fmtDateChart(prev.date)}</span> — ${segs}`;
+  hintEl.innerHTML = `<b>${escapeHTML(abbr)}</b> · ${fmtDateChart(prev.date)}<span>${segs}</span>`;
   hintEl.style.display = '';
 }
 
@@ -3913,8 +3852,8 @@ function handleAddGlossaryEntry() {
 
 /* ───────────────────────────────────────────────────────────────────
    15. SFA per muscolo (Andamento)
-   Barre settimanali con zona obiettivo 8–12 e banda di incertezza:
-   il segno pieno è la stima, la banda dice quanto ci si può fidare.
+   La fascia allinea gli obiettivi settimanali. Il dettaglio mostra
+   la stima, il suo intervallo e il contributo delle singole sedute.
    ─────────────────────────────────────────────────────────────────── */
 function sfaWindow(giorni, today) {
   // Le date del diario sono giorni di calendario. L'aritmetica su ISO evita le differenze di fuso e i cambi d’ora.
@@ -3932,82 +3871,101 @@ function sfaWindow(giorni, today) {
   return { sessions, settimane: Math.max(1, giorniCoperti / 7) };
 }
 
+
+let sfaView = null;
+const pct = value => Math.min(100, Math.max(0, value)) + '%';
+
+function readout(group) {
+  const [lo, hi] = group.obiettivo;
+  const n = group.v[1];
+  const dir = n < lo ? -1 : n > hi ? 1 : 0;
+  const delta = Math.max(0, lo - n, n - hi);
+  const diff = delta < .05 ? ' < 0,1' : ' di ' + fmtSfa(delta);
+  const status = dir < 0 ? 'Sotto' + diff : dir > 0 ? 'Sopra' + diff : 'In zona';
+  return { n, lo, hi, dir, status };
+}
+
+function estimateRange(group) {
+  const {lo, hi, n} = readout(group);
+  const [a,,b] = group.v;
+  const pos = value => pct(100 * value / sfaView.max);
+  const range = fmtSfa(a) === fmtSfa(b) ? fmtSfa(a) : fmtSfa(a) + '–' + fmtSfa(b);
+  return `<div class="estimate" aria-hidden="true"><div class="rail"></div>
+    <i class="targetBand" style="left:${pos(lo)};width:${pos(hi-lo)}"></i>
+    <i class="uncertainty" style="left:${pos(a)};width:${pos(b-a)}"></i>
+    <i class="midpoint" style="left:${pos(n)}"></i></div>
+    <div class="estimateKey"><span>Obiettivo ${lo}–${hi}</span><span>Stima ${range}</span></div>`;
+}
+
 function renderSFA() {
-  const el = document.getElementById('muscleVolumeSection');
+  const el = byId('muscleVolumeSection');
   if (!el) return;
-  if (!State.sessions.length) { el.innerHTML = ''; return; }
-
-  const existing = document.getElementById('sfaRangeSel');
-  const range = existing ? existing.value : '7g';
-  const giorni = range === '7g' ? 7 : range === '30g' ? 30 : 90;
-
-  const { sessions, settimane } = sfaWindow(giorni, todayStr());
-
-  const r = SFA.forSessions(sessions, State.muscleGroups, { tara: taraDi });
-  const entries = Object.entries(r.tot)
-    .map(([gid, v]) => ({ gid, info: gruppoInfo(gid), v: v.map(x => x / settimane),
-                          sed: (r.sedute[gid] || 0) / settimane, picco: r.picco[gid] || 0 }))
-    .sort((a, b) => b.v[1] - a.v[1]);
-
-  const rangeSel = `<select class="muscle-range" id="sfaRangeSel" aria-label="Periodo per gli SFA">
-    <option value="7g"${range === '7g' ? ' selected' : ''}>7 giorni</option>
-    <option value="30g"${range === '30g' ? ' selected' : ''}>30 giorni · media</option>
-    <option value="90g"${range === '90g' ? ' selected' : ''}>3 mesi · media</option>
-  </select>`;
-  const header = `<div class="muscle-section"><div class="muscle-head">
-    <h4>SFA per muscolo</h4>${rangeSel}</div>`;
-
-  if (!entries.length) {
-    el.innerHTML = header + `<div class="muscle-hint">Nessun dato nel periodo. Assegna i muscoli agli esercizi in <strong style="color:var(--ink-2)">Archivio › Nomi</strong>: senza mappatura gli esercizi non contano negli SFA.</div></div>`;
+  if (!State.sessions.length) { el.innerHTML = ''; sfaView = null; return; }
+  const period = parseInt(byId('sfaRangeSel')?.value || '7',10);
+  const {sessions, settimane} = sfaWindow(period,todayStr());
+  const r = SFA.forSessions(sessions, State.muscleGroups, {tara:taraDi});
+  // Una sigla senza mappatura non è una stima di zero. Conserviamo anche i gruppi storici.
+  const ids = new Set([...GRUPPI_SFA.map(g => g.id),...Object.keys(r.tot)]);
+  const groups = [...ids].map(id => ({
+    id, ...gruppoInfo(id), v:(r.tot[id] || [0,0,0]).map(n => n/settimane)
+  }));
+  const max = Math.max(SFA.SCALA_MIN, ...groups.map(g=>Math.ceil(g.v[2]/4)*4));
+  sfaView = {r, groups, sessions, settimane, period, max};
+  const options = [7,30,90].map(t=>`<option value="${t}g"${t===period?' selected':''}>${t} giorni${t===7?'':' · media settimanale'}</option>`).join('');
+  const subtitle = settimane > 1 ? 'media su '+fmtSfa(settimane)+' sett.' : 'tutti gli esercizi';
+  const header = `<div class="groupTitle"><h3>SFA</h3><span>${subtitle}</span>
+    <label class="period">${period} giorni ${glyph('down')}<select id="sfaRangeSel" aria-label="Periodo SFA">${options}</select></label></div>`;
+  const unmapped = r.nonMappati.length ? `<button class="unassigned" data-action="open-nomi-link">Assegna i muscoli a ${r.nonMappati.map(escapeHTML).join(', ')} ›</button>` : '';
+  if (!Object.keys(r.tot).length) {
+    el.innerHTML = header + '<p class="muscle-hint">'+(sessions.length ? 'Servono i gruppi muscolari per calcolare gli SFA.' : 'Nessuna seduta nel periodo.')+'</p>'+unmapped;
     return;
   }
-
-  // La scala è comune a tutte le barre; l'obiettivo invece è per gruppo, e
-  // ogni riga disegna la SUA zona tratteggiata (spalle 8–12, schiena 10–14…).
-  const max = Math.max(SFA.SCALA_MIN,
-    ...entries.map(e => e.info.obiettivo[1] + 2),
-    ...entries.map(e => e.v[2]));
-  const pct = v => Math.max(0, Math.min(100, v / max * 100));
-  const conf = Math.round(r.confidenza * 100);
-
-  const meta = [];
-  meta.push('tratteggio = obiettivo/sett');
-  if (settimane > 1) meta.push(`media su ${(Math.round(settimane * 10) / 10).toFixed(1).replace('.', ',')} sett`);
-  meta.push(`contano ${fmtSfa(r.credito)} set su ${r.scritti}`);
-  meta.push(`<span title="Quota del credito stimato in blocchi con almeno un set a cedimento" class="sfa-conf${conf >= 50 ? ' good' : ''}">confidenza ${conf}%</span>`);
-
-  const rows = entries.map(({ info, v, sed, picco }) => {
-    const col = info.colore;
-    const [t1, t2] = info.obiettivo;
-    const conc = picco > 10;
-    const sedTxt = settimane > 1
-      ? (Math.round(sed * 10) / 10).toFixed(1).replace('.', ',') + ' sed/sett'
-      : Math.round(sed) + (Math.round(sed) === 1 ? ' seduta' : ' sedute');
-    const bandaW = Math.max(1.5, pct(v[2]) - pct(v[0]));
-    return `<div class="sfa-row">
-      <div class="sfa-name">
-        <div class="sfa-name-t">${escapeHTML(info.label)}${conc ? ' <span class="sfa-warn" title="oltre 10 SFA in una sola seduta">▲</span>' : ''}</div>
-        <div class="sfa-sub">${sedTxt} · ${t1}–${t2}</div>
-      </div>
-      <div class="sfa-track">
-        <div class="sfa-target" style="left:${pct(t1)}%;width:${pct(t2) - pct(t1)}%"></div>
-        <div class="sfa-band" style="left:${pct(v[0])}%;width:${bandaW}%;background:${col}"></div>
-        <div class="sfa-fill" style="width:${pct(v[0])}%;background:${col}"></div>
-        <div class="sfa-tick" style="left:${pct(v[1])}%"></div>
-      </div>
-      <div class="sfa-val">
-        <div class="sfa-num">${fmtSfa(v[1])}</div>
-        <div class="sfa-sub">${fmtSfa(v[0])}–${fmtSfa(v[2])}</div>
-      </div>
-    </div>`;
+  // Il centro di ogni riga coincide con il centro del suo obiettivo. Un'unica scala per tutti gli scarti.
+  const extent = Math.max(7,...groups.map(g=>Math.ceil(Math.abs(g.v[1]-(g.obiettivo[0]+g.obiettivo[1])/2)+.55)));
+  const rows = groups.map(g=>{
+    const {n,lo,hi,dir,status} = readout(g);
+    const x = 50 + (n-(lo+hi)/2)/extent*50;
+    const start = 50 - (hi-lo)*25/extent, end = 100-start;
+    const gap = dir<0 ? start-x : dir>0 ? x-end : 0;
+    const label = g.id==='posteriore' ? 'Femorali e glutei' : g.label;
+    const high = r.picco[g.id] > 10;
+    const desc = `${label}, ${fmtSfa(n)} SFA a settimana. Obiettivo da ${lo} a ${hi}. ${status}.${high?' Oltre 10 in una seduta.':''}`;
+    return `<button class="muscle${dir?'':' in'}" data-group="${escapeHTML(g.id)}" aria-label="${escapeHTML(desc)}" title="${escapeHTML(desc)}">
+      <span class="name${high?' peak':''}">${g.id==='posteriore'?'Femorali<br>e glutei':escapeHTML(label)}</span>
+      <span class="chartCell" aria-hidden="true"><span class="ruler" style="--x:${pct(x)};--from:${pct(start)};--to:${pct(end)}">
+        <i class="ribbon"></i><i class="guide"></i><i class="dist" style="left:${pct(dir===1?end:x)};width:${pct(gap)}"></i><i class="dot"></i>
+      </span></span><span class="sfa-num">${fmtSfa(n)}</span><span class="bounds">${lo}–${hi}</span>
+    </button>`;
   }).join('');
+  el.innerHTML = `<section class="sfaview">${header}
+    <div class="axis"><span>Gruppo</span><span class="scale split"><i>Sotto</i><i>In zona</i><i>Sopra</i></span><span>Stima</span><span>Obiettivo</span></div>
+    <div>${rows}</div><div class="fineprint"><span>${sessions.length} ${sessions.length===1?'seduta':'sedute'}</span>
+    <button data-confidence>Confidenza ${Math.round(r.confidenza*100)}% ${glyph('help')}</button></div>${unmapped}</section>`;
+}
 
-  const avvisi = [];
-  if (r.nonMappati.length) avvisi.push(`<div class="sfa-note warn">Senza muscoli assegnati: <strong>${r.nonMappati.map(escapeHTML).join(', ')}</strong> — non contano. Assegnali in Archivio › Nomi.</div>`);
-  if (conf < 100) avvisi.push(`<div class="sfa-note">La banda è l'incertezza sui set senza <code>!</code>: quanto erano vicini al cedimento lo stimo, non lo so. Marca l'ultimo set con <code>!</code> (o usa <code>+!</code>) e si restringe. Il conto set per set è nell'anteprima di Oggi: tocca la riga dei numeri.</div>`);
-
-  el.innerHTML = header + `<div class="sfa-meta">${meta.join(' <span style="opacity:.45">·</span> ')}</div>`
-               + rows + avvisi.join('') + '</div>';
+function showGroup(id) {
+  const {groups,sessions,r,period,settimane} = sfaView;
+  const g = groups.find(g=>g.id===id);
+  if (!g) return;
+  const {n,dir,status} = readout(g);
+  const rows = sessions.map(session=>{
+    const parts = SFA.sessionRows(session.exercises,State.muscleGroups,taraDi);
+    const codes = new Set();
+    let value = 0;
+    parts.forEach((row,i)=>{
+      const share = row.perGroup[id]?.[1] || 0;
+      if (share>0) {value+=share; codes.add(session.exercises[i].abbr)}
+    });
+    if (!value) return '';
+    return `<button class="contrib" data-session="${session.date}" data-source="${escapeHTML(id)}"><span>${fmtDateChart(session.date)}</span><b>${[...codes].map(escapeHTML).join(' · ')}</b><span>${fmtSfa(value)}</span></button>`;
+  }).join('');
+  openSheet('detail',g.id==='posteriore'?'Femorali e glutei':g.label,
+    `<div class="groupSummary${dir?' outside':''}"><strong>${fmtSfa(n)}</strong><span>SFA / sett.</span><b>${escapeHTML(status)}</b></div>
+      ${estimateRange(g)}
+      ${r.picco[id]>10?`<p class="limit">Picco di ${fmtSfa(r.picco[id])} SFA in una sola seduta.</p>`:''}
+      <div class="contribTitle">SFA per seduta · ${period} giorni</div>
+      ${rows || '<p>Nessun contributo nel periodo.</p>'}
+      <p class="explain">${settimane>1?'In alto vedi la media settimanale. ':''}L’intervallo di stima dipende dalle ripetizioni che potevano restare nelle serie senza <b>!</b></p>`);
 }
 
 /* ───────────────────────────────────────────────────────────────────
@@ -4055,14 +4013,39 @@ const SCHEDA = [
 // Fondamentali: si chiudono a 1–2 ripetizioni dal limite, senza "!".
 const SCHEDA_FONDAMENTALI = ['SQ', 'RDL', 'OHP', 'BP', 'DIPS', 'TR'];
 
+function planControls() {
+  const plan = SCHEDA[viewedPlan], active = activePlan();
+  const counts = sessionCounts(logLines.map(l=>l.item).filter(x=>x?.type==='exercise'));
+  const total = plan.righe.reduce((n,r)=>n+r[2],0);
+  const done = plan.righe.reduce((n,r)=>n+Math.min(counts.get(r[0])||0,r[2]),0);
+  const chosen = active === viewedPlan;
+  const use = chosen ? `<button class="inUse" data-goto="log">${glyph('check')} ${_activeDate===todayStr()?'Oggi':fmtDateChart(_activeDate)}</button>` :
+    `<button class="use" data-plan="${viewedPlan}">${!_activeDate||_activeDate===todayStr()?'Usa oggi':'Usa il '+fmtDateChart(_activeDate)}</button>`;
+  const rows = plan.righe.map(([code,name,goal,reps,kg],index)=>{
+    const n = counts.get(code) || 0;
+    const load = kg.split(' kg')[0];
+    const label = load===kg ? '–' : load+' <small>kg</small>';
+    const short = name.replace(' con manubri','').replace(' / triangolo','');
+    return `<button class="planRow ${n>=goal?'allDone':n?'partDone':''}" data-prepare="${index}" aria-label="Prepara ${code}, ${n} di ${goal} serie">
+      <span class="planSig">${code}${strokes(n,goal)}</span>
+      <span class="planNm">${escapeHTML(short)}<small>${goal} × ${reps} rip.</small></span>
+      <span class="planKg">${label}</span>${glyph(n>=goal?'check':'arrow')}</button>`;
+  }).join('');
+  const others = SCHEDA.map((p,i)=> i===viewedPlan?'':`<button class="closed" data-view="${i}">
+    <span>${p.nome}<small>${p.righe.map(r=>r[0]).join(' · ')}</small></span>
+    <i>${active===i?'In uso':p.durata.split(' · ')[0]}</i>${glyph('right')}</button>`).join('');
+  return `<div class="opened"><div class="planTop"><div><h3>${plan.nome}</h3>
+    <span>${chosen||done?done+' di ':''}${total} serie · ${plan.durata.split(' · ')[0]}</span></div>${use}</div>${rows}</div>
+    ${others}<button class="under" data-sheet="exercise">＋ Fuori scheda</button>`;
+}
+
 function renderScheda() {
   const host = document.getElementById('skSedute');
-  if (host.childElementCount) return;
-  document.getElementById('skMeta').textContent = 'Mazzo da 4 Carte (FNLP) · aggiornata 4 dic 2026';
   const totals = SCHEDA.map(s => s.righe.reduce((sum, row) => sum + row[2], 0));
   const serie = totals.reduce((sum, n) => sum + n, 0);
-  host.innerHTML = `<p class="sk-meta">Chiudi tutte e 4 le carte prima di aprire un nuovo giro (${serie} serie di base per giro). Gioca le carte Pesanti (SQ, RDL) solo nei giorni Verdi; scegli le Resilienti (Ant A, Post B) nei giorni Gialli. Lascia sempre almeno 48 ore tra SQ e RDL.</p>`
-    + SCHEDA.map((s, i) => `<details class="sk-session"${i === 0 ? ' open' : ''}>
+  document.getElementById('skMeta').textContent = SCHEDA.length+' sedute · '+serie+' serie';
+  host.innerHTML = planControls() + `<details class="sk-fold"><summary>Carichi, recuperi e note</summary><p class="sk-meta">Chiudi tutte e 4 le carte prima di aprire un nuovo giro (${serie} serie di base per giro). Gioca le carte Pesanti (SQ, RDL) solo nei giorni Verdi; scegli le Resilienti (Ant A, Post B) nei giorni Gialli. Lascia sempre almeno 48 ore tra SQ e RDL.</p>`
+    + SCHEDA.map((s, i) => `<details class="sk-session"${i === viewedPlan ? ' open' : ''}>
       <summary class="sk-head"><strong>${escapeHTML(s.nome)}</strong><span>${totals[i]} serie · ${escapeHTML(s.durata)}</span></summary>
       ${s.righe.map(([sigla, nome, serie, rip, carico, recupero, nota]) => `<div class="sk-ex">
         <b class="sk-s">${escapeHTML(sigla)}</b><b class="sk-name">${escapeHTML(nome)}</b>
@@ -4071,7 +4054,7 @@ function renderScheda() {
         ${nota ? `<div class="sk-n">${escapeHTML(nota)}</div>` : ''}
       </div>`).join('')}
     </details>`).join('')
-    + `<details class="help sk-fold"><summary>Semaforo, progressione e riscaldamento</summary><div class="help-body">
+    + `</details><details class="help sk-fold"><summary>Semaforo, progressione e riscaldamento</summary><div class="help-body">
       <div><b>Fondamentali</b> (${SCHEDA_FONDAMENTALI.join(', ')}): tutte le serie a 1–2 ripetizioni dal limite, senza <code>!</code>. Per il set migliore l’app presume 2 ripetizioni di margine se nella seduta compare almeno un cedimento marcato, altrimenti 3.</div>
       <div><b>Tutto il resto</b>: prime serie a 1–2 dal limite, <code>!</code> sull’ultima solo nei giorni Verdi. Nei giorni Gialli tieni 2–3 RIR su tutto (zero <code>!</code>) ed evita la trappola SFA.</div>
       <div><b>Semaforo 🟢 / 🟡 / 🔴</b>: 🟢 giorno libero con almeno 7 h di sonno o mattina pre-notte ben dormita (10:30–12:30, pasto, 5–8′ di riscaldamento e musica). 🟡 giorno libero con 5–6,5 h di sonno o smonto da una notte con almeno 5 h di sonno (seduta 14:30–17:00). Scegli una carta Resiliente a 2–3 RIR, con eventuale Cluster <code>4+20″+4</code>. 🔴 tra due notti, ambulatorio più notte o smonto da doppietta → riposo (valvola: max 25′ solo macchine a 2–3 RIR, zero <code>!</code>).</div>
@@ -4088,7 +4071,7 @@ const TABS = ['log', 'scheda', 'storico', 'trend'];   // stesso ordine della tab
 function setupSwipeGesture() {
   let touchStartX = 0, touchStartY = 0, touchStartTime = 0;
   document.addEventListener('touchstart', e => {
-    if (e.target.closest('input,textarea,select,.date-nav,.heatmap,svg,.search,.freetext')) {
+    if (_fileMenuOpen || e.target.closest('input,textarea,select,dialog,.heat,.date-nav,svg,.freetext')) {
       touchStartX = null; return;
     }
     touchStartX = e.touches[0].clientX;
@@ -4109,20 +4092,112 @@ function setupSwipeGesture() {
   }, {passive: true});
 }
 
-/* ───────────────────────────────────────────────────────────────────
-   18. Scroll-shrink topbar (ascolta lo scroller interno)
-   ─────────────────────────────────────────────────────────────────── */
-function setupScrollShrink() {
-  const bar = document.getElementById('topbar');
-  const scroller = document.getElementById('scroller');
-  let prev = 0;
-  const onScroll = () => {
-    const y = scroller.scrollTop;
-    if (y > 20 && prev <= 20) bar.style.padding = `calc(${getComputedStyle(document.documentElement).getPropertyValue('--safe-top')} + 8px) var(--space-edge) 8px`;
-    else if (y <= 20 && prev > 20) bar.style.padding = `calc(${getComputedStyle(document.documentElement).getPropertyValue('--safe-top')} + 14px) var(--space-edge) 10px`;
-    prev = y;
-  };
-  scroller.addEventListener('scroll', onScroll, {passive: true});
+function setupMineral() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(planStorageKey));
+    if (saved?.date === todayStr() && Number.isInteger(saved.index) && SCHEDA[saved.index]) plansByDate.set(saved.date,saved.index);
+  } catch { /* Una preferenza assente o illeggibile non deve bloccare l'avvio. */ }
+  const sheet = byId('sheet');
+  byId('closeSheet').addEventListener('click', closeSheet);
+  sheet.addEventListener('click', e => {
+    if (e.target === sheet && e.clientY < sheet.getBoundingClientRect().top) closeSheet();
+  });
+  byId('goToday').addEventListener('click', () => {
+    byId('logDateInput').value = todayStr();
+    handleLogDateChange();
+    closeSheet();
+  });
+  byId('logDateInput').addEventListener('change',closeSheet);
+  byId('exerciseQuery').addEventListener('input',renderExerciseChoices);
+  byId('undoLog').addEventListener('click',undoEdit);
+  byId('restTimer').addEventListener('click', () => {
+    if (_restStart) stopRestTimer(); else startRestTimer(inputCode());
+  });
+  const input = byId('logInput');
+  input.addEventListener('scroll', () => {
+    byId('mirror').style.transform = 'translateY(-' + input.scrollTop + 'px)';
+  },{passive:true});
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(alignNotes).observe(byId('editor'));
+  document.fonts?.ready.then(alignNotes);
+  for (const id of ['qaAbbr','qaReps','qaWeight']) {
+    const field = byId(id);
+    field.addEventListener('focus',()=>field.select());
+    if (id!=='qaReps') field.addEventListener('input',updateComposer);
+  }
+  byId('qaAbbr').addEventListener('keydown',e=>{
+    if (e.key==='Enter') {e.preventDefault();byId('qaReps').focus()}
+  });
+  document.addEventListener('click',e=>{
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const d = btn.dataset;
+    if (d.sheet) {
+      const titles = {recap:byId('summaryTitle').textContent,syntax:'Scrivere nel diario',exercise:'Scegli esercizio',date:'Data della seduta'};
+      return openSheet(d.sheet,titles[d.sheet]);
+    }
+    if (d.goto) return handleTabSwitch(d.goto);
+    if (d.view !== undefined) {
+      viewedPlan = Number(d.view);
+      renderScheda();
+      byId('scroller').scrollTop = 0;
+      return;
+    }
+    if (d.plan !== undefined || d.prepare !== undefined) {
+      const index = d.plan !== undefined ? Number(d.plan) : viewedPlan;
+      rememberPlan(_activeDate,index);
+      let code = '';
+      if (index>=0) {
+        const rows = SCHEDA[index].righe;
+        const counts = sessionCounts(logLines.map(l=>l.item).filter(x=>x?.type==='exercise'));
+        const row = d.prepare !== undefined ? rows[+d.prepare] : rows.find(r=>(counts.get(r[0])||0)<r[2]);
+        code = row?.[0] || '';
+      }
+      handleTabSwitch('log');
+      prepareExercise(code);
+      return;
+    }
+    if (d.recall !== undefined) {
+      const item = logLines[+d.recall]?.item;
+      if (item?.type==='exercise') prepareExercise(item.abbr,item.segments.at(-1));
+      return;
+    }
+    if (d.free !== undefined || d.code) {
+      closeSheet();
+      if (State.currentTab!=='log') handleTabSwitch('log');
+      prepareExercise(d.code || '');
+      if (!d.code) byId('qaAbbr').focus();
+      return;
+    }
+    if (d.group) return showGroup(d.group);
+    if (d.session) return viewSession(d.session,d.source);
+    if (d.reuse) {
+      const ex = getSessByDate().get(d.reuse)?.exercises[+d.item];
+      if (!ex) return;
+      handleTabSwitch('log');
+      prepareExercise(ex.abbr, ex.segments.at(-1));
+      return;
+    }
+    if (d.edit) {closeSheet();handleEditSession(d.edit);return}
+    if (d.action==='open-nomi-link') {closeSheet(); handleTabSwitch('storico'); toggleNomi(true); return}
+    if (d.confidence !== undefined && sfaView) {
+      const {r,period} = sfaView;
+      return openSheet('detail','Confidenza',`<div class="groupSummary"><strong>${Math.round(100*r.confidenza)}%</strong> negli ultimi ${period} giorni</div>
+        <p>Questa quota di SFA viene da blocchi in cui hai segnato almeno una serie a cedimento con <b>!</b></p>
+        <p>Per le altre serie il diario stima quante ripetizioni ti restavano. Tocca un gruppo per vedere l’intervallo di stima e le singole sedute.</p>
+        <p>${r.scritti} serie registrate · ${fmtSfa(r.credito)} SFA complessivi. Una serie può contribuire a più gruppi.</p>`);
+    }
+  });
+  let lastWidth=window.innerWidth;
+  function fitViewport() {
+    const view = window.visualViewport;
+    const keyboard = view && view.scale===1 && view.height < window.innerHeight - 60;
+    document.documentElement.classList.toggle('keyboard',!!keyboard);
+    if (keyboard) document.documentElement.style.setProperty('--available',view.height+'px');
+    else document.documentElement.style.removeProperty('--available');
+    if (lastWidth!==window.innerWidth) {lastWidth=window.innerWidth;renderHero()}
+  }
+  window.visualViewport?.addEventListener('resize',fitViewport);
+  window.addEventListener('resize',fitViewport);
 }
 
 /* ───────────────────────────────────────────────────────────────────
@@ -4198,6 +4273,7 @@ function attachGlobalListeners() {
   document.getElementById('dayPrev').addEventListener('click', () => stepDay(-1));
   document.getElementById('dayNext').addEventListener('click', () => stepDay(1));
   document.getElementById('logInput').addEventListener('input', () => {
+    rememberEdit(lastEditorText,true);
     captureCurrentDraftSync();
     schedulePreviewAndDraft();
   });
@@ -4212,16 +4288,18 @@ function attachGlobalListeners() {
   // Arrow esplicite: passare handleQuickAdd diretto farebbe da MouseEvent un "bang" veritiero
   document.getElementById('btnQaAdd').addEventListener('click', () => handleQuickAdd(false));
   document.getElementById('btnQaAddBang').addEventListener('click', () => handleQuickAdd(true));
-  document.getElementById('qaAbbr').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase(); updateQaHint(); });
+  document.getElementById('qaAbbr').addEventListener('input', e => {
+    e.target.value = e.target.value.toUpperCase();
+    byId('qaWeight').value = byId('qaReps').value = '';
+    updateQaHint();
+  });
   document.getElementById('qaWeight').addEventListener('keydown', e => { if (e.key === 'Enter') handleQuickAdd(false); });
   document.getElementById('qaReps').addEventListener('keydown', e => { if (e.key === 'Enter') handleQuickAdd(false); });
-  document.getElementById('restTimer').addEventListener('click', e => {
-    if (e.target.closest('[data-action="rest-skip"]')) stopRestTimer();
-  });
+
   document.getElementById('nameCard').addEventListener('click', handleNameCardClick);
   document.getElementById('nameCard').addEventListener('input', handleNameCardInput);
   document.getElementById('preview').addEventListener('click', e => {
-    if (e.target.closest('[data-action="open-nomi-link"]')) { handleTabSwitch('storico'); toggleNomi(true); }
+
     // Il conto set per set si apre a richiesta: è stato di sola vista, nessun dato da proteggere
     const conto = e.target.closest('[data-action="conto"]');
     if (conto) {
@@ -4304,7 +4382,7 @@ function attachGlobalListeners() {
   document.getElementById('glNewName').addEventListener('keydown', glEnter);
 
   setupSwipeGesture();
-  setupScrollShrink();
+  setupMineral();
   setupKeyboardHeal();
 }
 
